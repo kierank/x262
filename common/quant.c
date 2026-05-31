@@ -864,6 +864,10 @@ void x264_quant_init( x264_t *h, uint32_t cpu, x264_quant_function_t *pf )
         pf->decimate_score15 = x264_decimate_score15_neon;
         pf->decimate_score16 = x264_decimate_score16_neon;
         pf->decimate_score64 = x264_decimate_score64_neon;
+#if HAVE_MPEG2 && HAVE_ARMV6
+        pf->dequant_mpeg2_inter = x264_dequant_mpeg2_inter_neon;
+        pf->dequant_mpeg2_intra = x264_dequant_mpeg2_intra_neon;
+#endif
     }
 #endif
 #if HAVE_AARCH64
