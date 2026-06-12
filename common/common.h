@@ -653,6 +653,12 @@ struct x264_t
 #define FDEC_STRIDE 32
             ALIGNED_64( pixel fenc_buf[48*FENC_STRIDE] );
             ALIGNED_64( pixel fdec_buf[54*FDEC_STRIDE] );
+#if HAVE_MPEG2
+            /* MPEG-2 field motion analysis compares field predictions against the luma
+             * fields: top in rows 0-7, bottom in 8-15. fenc_buf stays frame-arranged for RD
+             * and encode, and field chroma is already read at a doubled stride. */
+            ALIGNED_64( pixel fenc_fld_buf[16*FENC_STRIDE] );
+#endif
 
             /* i4x4 and i8x8 backup data, for skipping the encode stage when possible */
             ALIGNED_32( pixel i4x4_fdec_buf[16*16] );
@@ -675,6 +681,9 @@ struct x264_t
 
             /* pointer over mb of the frame to be compressed */
             pixel *p_fenc[3]; /* y,u,v */
+#if HAVE_MPEG2
+            pixel *p_fenc_fld[3]; /* fenc_fld_buf, then p_fenc's chroma */
+#endif
             /* pointer to the actual source frame, not a block copy */
             pixel *p_fenc_plane[3];
 
