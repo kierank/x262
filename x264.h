@@ -156,7 +156,9 @@ typedef struct x264_nal_t
 #define X264_CPU_BMI1               (1U<<13)
 #define X264_CPU_BMI2               (1U<<14)
 #define X264_CPU_AVX2               (1U<<15)
+#define X264_CPU_AVXVNNI            (1U<<27) /* AVX-VNNI, requires OS support */
 #define X264_CPU_AVX512             (1U<<16) /* AVX-512 {F, CD, BW, DQ, VL}, requires OS support */
+#define X264_CPU_AVX512ICL          (1U<<26) /* AVX-512 (Ice Lake) {VBMI, VBMI2, GFNI, VAES, VPCLMULQDQ, VNNI, VPOPCNTDQ, BITALG, IFMA}, requires OS support */
 /* x86 modifiers */
 #define X264_CPU_CACHELINE_32       (1U<<17) /* avoid memory loads that span the border between two cachelines */
 #define X264_CPU_CACHELINE_64       (1U<<18) /* 32/64 is the size of a cacheline in bytes */
@@ -171,6 +173,7 @@ typedef struct x264_nal_t
                                               * new SLOW flags. */
 #define X264_CPU_SLOW_PSHUFB        (1U<<24) /* such as on the Intel Atom */
 #define X264_CPU_SLOW_PALIGNR       (1U<<25) /* such as on the AMD Bobcat */
+#define X264_CPU_SLOW_AVX512        (1U<<28) /* such as on AMD Zen4 */
 
 /* PowerPC */
 #define X264_CPU_ALTIVEC         0x0000001U

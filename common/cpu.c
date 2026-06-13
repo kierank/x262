@@ -74,7 +74,9 @@ const x264_cpu_name_t x264_cpu_names[] =
     {"BMI2",        AVX|X264_CPU_LZCNT|X264_CPU_BMI1|X264_CPU_BMI2},
 #define AVX2 AVX|X264_CPU_FMA3|X264_CPU_LZCNT|X264_CPU_BMI1|X264_CPU_BMI2|X264_CPU_AVX2
     {"AVX2",        AVX2},
+    {"AVXVNNI",     AVX2|X264_CPU_AVXVNNI},
     {"AVX512",      AVX2|X264_CPU_AVX512},
+    {"AVX512ICL",   AVX2|X264_CPU_AVX512|X264_CPU_AVX512ICL},
 #undef AVX2
 #undef AVX
 #undef SSE2
@@ -85,6 +87,7 @@ const x264_cpu_name_t x264_cpu_names[] =
     {"SlowPshufb",      X264_CPU_SLOW_PSHUFB},
     {"SlowPalignr",     X264_CPU_SLOW_PALIGNR},
     {"SlowShuffle",     X264_CPU_SLOW_SHUFFLE},
+    {"SlowAVX512",      X264_CPU_SLOW_AVX512},
     {"UnalignedStack",  X264_CPU_STACK_MOD4},
 #elif ARCH_PPC
     {"Altivec",         X264_CPU_ALTIVEC},
@@ -145,6 +148,7 @@ static void sigill_handler( int sig )
 #if HAVE_MMX
 int x264_cpu_cpuid_test( void );
 void x264_cpu_cpuid( uint32_t op, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx );
+void x264_cpu_cpuid_count( uint32_t op, uint32_t subleaf, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx );
 uint64_t x264_cpu_xgetbv( int xcr );
 
 uint32_t x264_cpu_detect( void )
@@ -164,6 +168,7 @@ uint32_t x264_cpu_detect( void )
         return 0;
 
     x264_cpu_cpuid( 1, &eax, &ebx, &ecx, &edx );
+    int leaf1_family = ((eax>>8)&0xf) + ((eax>>20)&0xff);
     if( edx&0x00800000 )
         cpu |= X264_CPU_MMX;
     else
@@ -194,6 +199,7 @@ uint32_t x264_cpu_detect( void )
             if( max_basic_cap >= 7 )
             {
                 x264_cpu_cpuid( 7, &eax, &ebx, &ecx, &edx );
+                uint32_t max_leaf7_subleaf = eax;
                 if( ebx&0x00000008 )
                     cpu |= X264_CPU_BMI1;
                 if( ebx&0x00000100 )
@@ -204,7 +210,21 @@ uint32_t x264_cpu_detect( void )
                 if( (xcr0&0xE0) == 0xE0 ) /* OPMASK/ZMM state */
                 {
                     if( (ebx&0xD0030000) == 0xD0030000 )
+                    {
                         cpu |= X264_CPU_AVX512;
+                        if( !strcmp((char*)vendor, "AuthenticAMD") && leaf1_family == 0x19 )
+                            cpu |= X264_CPU_SLOW_AVX512; /* Zen4 splits 512-bit ops into two 256-bit halves */
+                    }
+                    if( (ebx&0xD0230000) == 0xD0230000 && /* AVX-512 {F,CD,BW,DQ,VL} + IFMA */
+                        (ecx&0x00005F42) == 0x00005F42 )  /* VBMI, VBMI2, GFNI, VAES, VPCLMULQDQ, VNNI, VPOPCNTDQ, BITALG */
+                        cpu |= X264_CPU_AVX512ICL;
+                }
+
+                if( (cpu&X264_CPU_AVX2) && max_leaf7_subleaf >= 1 )
+                {
+                    x264_cpu_cpuid_count( 7, 1, &eax, &ebx, &ecx, &edx );
+                    if( eax&0x00000010 )
+                        cpu |= X264_CPU_AVXVNNI;
                 }
             }
         }

@@ -195,7 +195,9 @@ static void print_bench(void)
                 continue;
             printf( "%s_%s%s: %"PRId64"\n", benchs[i].name,
 #if ARCH_X86 || ARCH_X86_64
+                    b->cpu&X264_CPU_AVX512ICL ? "avx512icl" :
                     b->cpu&X264_CPU_AVX512 ? "avx512" :
+                    b->cpu&X264_CPU_AVXVNNI ? "avxvnni" :
                     b->cpu&X264_CPU_AVX2 ? "avx2" :
                     b->cpu&X264_CPU_BMI2 ? "bmi2" :
                     b->cpu&X264_CPU_BMI1 ? "bmi1" :
@@ -239,6 +241,7 @@ static void print_bench(void)
                     b->cpu&X264_CPU_SLOW_ATOM && b->cpu&X264_CPU_CACHELINE_64 ? "_c64_atom" :
                     b->cpu&X264_CPU_CACHELINE_64 ? "_c64" :
                     b->cpu&X264_CPU_SLOW_SHUFFLE ? "_slowshuffle" :
+                    b->cpu&X264_CPU_SLOW_AVX512 ? "_slowavx512" :
                     b->cpu&X264_CPU_LZCNT && b->cpu&X264_CPU_SSE3 && !(b->cpu&X264_CPU_BMI1) ? "_lzcnt" :
                     b->cpu&X264_CPU_SLOW_ATOM ? "_atom" :
 #elif ARCH_ARM
@@ -3133,8 +3136,14 @@ static int check_all_flags( void )
         ret |= add_flags( &cpu0, &cpu1, X264_CPU_BMI2, "BMI2" );
     if( cpu_detect & X264_CPU_AVX2 )
         ret |= add_flags( &cpu0, &cpu1, X264_CPU_AVX2, "AVX2" );
+    if( cpu_detect & X264_CPU_AVXVNNI )
+        ret |= add_flags( &cpu0, &cpu1, X264_CPU_AVXVNNI, "AVXVNNI" );
     if( cpu_detect & X264_CPU_AVX512 )
         ret |= add_flags( &cpu0, &cpu1, X264_CPU_AVX512, "AVX512" );
+    if( cpu_detect & X264_CPU_AVX512ICL )
+        ret |= add_flags( &cpu0, &cpu1, X264_CPU_AVX512ICL, "AVX512ICL" );
+    if( cpu_detect & X264_CPU_AVX512 )
+        ret |= add_flags( &cpu0, &cpu1, X264_CPU_SLOW_AVX512, "SlowAVX512" );
 #elif ARCH_PPC
     if( cpu_detect & X264_CPU_ALTIVEC )
     {

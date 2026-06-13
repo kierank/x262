@@ -1072,6 +1072,8 @@ REALIGN_STACK int x264_param_parse( x264_param_t *p, const char *name, const cha
                 free( buf );
                 if( (p->cpu&X264_CPU_SSSE3) && !(p->cpu&X264_CPU_SSE2_IS_SLOW) )
                     p->cpu |= X264_CPU_SSE2_IS_FAST;
+                if( p->cpu&X264_CPU_AVX512 )
+                    p->cpu |= x264_cpu_detect() & X264_CPU_SLOW_AVX512;
             }
             else
                 errortype = X264_PARAM_ALLOC_FAILED;
