@@ -518,7 +518,7 @@ int x264_cqm_init_mpeg2( x264_t *h )
     int matrices = CHROMA_FORMAT == CHROMA_422 ? 4 : 2;
     int deadzone[4] = { 32 - h->param.analyse.i_luma_deadzone[1],   // intra luma
                         32 - h->param.analyse.i_luma_deadzone[0],   // inter luma
-                        32 - 21,                                    // intra chroma
+                        32 - ( h->param.i_imx_class ? 5 : 21 ),     // intra chroma
                         32 - h->param.analyse.i_luma_deadzone[0] }; // inter chroma
     int intra_mf = j = 1 << ( 10 + h->param.i_intra_dc_precision );
     int intra_bias = X264_MIN( DIV(deadzone[0]<<10, j), (1<<15)/j );

@@ -4018,6 +4018,21 @@ void x264_macroblock_analyse( x264_t *h )
         h->fdec->effective_qp[h->mb.i_mb_xy] = h->mb.i_qp; /* Store the real analysis QP. */
     mb_analyse_init( h, &analysis, h->mb.i_qp );
 
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+    if( h->mb.b_imx_reuse && analysis.i_mbrd && analysis.i_mbrd < 3 )
+    {
+        mb_init_fenc_cache( h, analysis.i_mbrd >= 2 );
+        h->mb.i_type = I_16x16;
+        analyse_update_cache( h, &analysis );
+        h->mb.b_field_dct = h->mb.field_dct[h->mb.i_mb_xy];
+        h->mb.b_trellis = h->param.analyse.i_trellis;
+        if( h->mb.i_psy_trellis && h->param.analyse.i_trellis == 1 )
+            psy_trellis_init( h, 0 );
+        h->mb.i_skip_intra = 0;
+        return;
+    }
+#endif
+
     /*--------------------------- Do the analysis ---------------------------*/
     if( h->sh.i_type == SLICE_TYPE_I )
     {
@@ -5064,6 +5079,11 @@ skip_analysis:
 
     if( analysis.i_mbrd == 3 && !IS_SKIP(h->mb.i_type) )
         mb_analyse_qp_rd( h, &analysis );
+
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+    if( h->param.i_imx_class )
+        h->mb.field_dct[h->mb.i_mb_xy] = h->mb.b_field_dct;
+#endif
 
     h->mb.b_trellis = h->param.analyse.i_trellis;
     h->mb.b_noise_reduction = h->mb.b_noise_reduction || (!!h->param.analyse.i_noise_reduction && !IS_INTRA( h->mb.i_type ));

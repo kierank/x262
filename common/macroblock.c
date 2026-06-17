@@ -435,6 +435,10 @@ int x264_macroblock_cache_allocate( x264_t *h )
     PREALLOC( h->mb.cbp, i_mb_count * sizeof(int16_t) );
     PREALLOC( h->mb.mb_transform_size, i_mb_count * sizeof(int8_t) );
     PREALLOC( h->mb.slice_table, i_mb_count * sizeof(int32_t) );
+#if HAVE_MPEG2
+    if( h->param.i_imx_class )
+        PREALLOC( h->mb.field_dct, i_mb_count * sizeof(int8_t) );
+#endif
 
     /* 0 -> 3 top(4), 4 -> 6 : left(3) */
     PREALLOC( h->mb.intra4x4_pred_mode, i_mb_count * 8 * sizeof(int8_t) );

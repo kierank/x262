@@ -174,8 +174,18 @@ struct x264_ratecontrol_t
     int bframes;                /* # consecutive B-frames before this P-frame */
     int bframe_bits;            /* total cost of those frames */
 
+    int b_reencode_active;      /* suppress predictor updates during re-encode attempts */
+    int i_reencode_count;       /* number of re-encode attempts for current frame */
     float f_qp_floor;           /* lowest frame qp; each MB still clips at i_qp_min */
 #if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+    float f_imx_fit_qp;         /* lowest qp tried on this picture that fit */
+    float f_imx_over_qp;        /* highest qp tried on this picture that overflowed */
+    float f_imx_try_qp;         /* this picture's previous encode */
+    float f_imx_try_fill;
+    int b_imx_have_last;
+    float f_imx_last_qp;        /* the last accepted picture */
+    float f_imx_last_fill;
+    float f_imx_alpha;          /* bits ~ qscale^-alpha */
     float f_floor_lambda_state[3]; /* per slice type: the wanted-vs-floor qscale shortfall, integrated over ended frames */
     float f_floor_lambda_scale; /* this frame's lambda2 scale, used while qpm is at the floor */
     float f_floor_lambda_next;  /* the state this frame proposes, committed when it ends; 0 if none */
@@ -202,6 +212,11 @@ static int update_vbv( x264_t *h, int bits );
 static void update_vbv_plan( x264_t *h, int overhead );
 static float predict_size( predictor_t *p, float q, float var );
 static void update_predictor( predictor_t *p, float q, float var, float bits );
+
+#define IMX_MAX_ENCODES 8
+/* fraction of the CBG the IMX quantiser search aims for, and the lowest it accepts */
+#define IMX_AIM    0.98f
+#define IMX_ACCEPT 0.95f
 
 #define CMP_OPT_FIRST_PASS( opt, param_val )\
 {\
@@ -927,6 +942,7 @@ int x264_ratecontrol_new( x264_t *h )
     rc->lstep = pow( 2, h->param.rc.i_qp_step / stepsize );
     rc->f_qp_floor = h->param.rc.i_qp_min;
 #if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+    rc->f_imx_alpha = 1.f;
     /* MPEG-2's floor is coarse enough that a still or easy frame at code 1 still
      * undershoots, and with maxrate == bitrate the VBV buffer then fills and the bits are
      * lost. Planning such a frame up to an octave below the floor keeps the RC's model
@@ -1602,6 +1618,8 @@ void x264_ratecontrol_start( x264_t *h, int i_force_qp, int overhead )
         memset( h->fdec->f_row_qp, 0, h->mb.i_mb_height * sizeof(float) );
         memset( h->fdec->f_row_qscale, 0, h->mb.i_mb_height * sizeof(float) );
         rc->row_pred = rc->row_preds[h->sh.i_type];
+        rc->b_reencode_active = 0;
+        rc->i_reencode_count = 0;
         rc->buffer_rate = h->fenc->i_cpb_duration * rc->vbv_max_rate * h->sps->vui.i_num_units_in_tick / h->sps->vui.i_time_scale;
         update_vbv_plan( h, overhead );
 
@@ -1615,6 +1633,11 @@ void x264_ratecontrol_start( x264_t *h, int i_force_qp, int overhead )
             mincr = 4;
 
         /* MPEG-2 and H.264 profiles above High don't require minCR, so just set the maximum to a large value. */
+#if HAVE_MPEG2
+        if( h->param.i_imx_class )
+            rc->frame_size_maximum = (int64_t)h->i_mpeg2_cbg_bytes * 8;
+        else
+#endif
         if( MPEG2 || h->sps->i_profile_idc > PROFILE_HIGH )
             rc->frame_size_maximum = 1e9;
         else
@@ -1665,6 +1688,11 @@ void x264_ratecontrol_start( x264_t *h, int i_force_qp, int overhead )
     if( i_force_qp != X264_QP_AUTO )
         q = i_force_qp - 1;
 
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+    if( h->param.i_imx_class && rc->b_imx_have_last )
+        q = mpeg2_neg_grid_code( h, mpeg2_neg_grid_qscale( h, rc->f_imx_last_qp )
+                                    * powf( rc->f_imx_last_fill / IMX_AIM, 0.5f ) );
+#endif
     q = x264_clip3f( q, rc->f_qp_floor, h->param.rc.i_qp_max );
 
     rc->qpa_rc = rc->qpa_rc_prev =
@@ -1762,12 +1790,17 @@ int x264_ratecontrol_mb( x264_t *h, int bits )
     h->fdec->f_row_qp[y] = rc->qpm;
     h->fdec->f_row_qscale[y] = qscale;
 
-    update_predictor( &rc->row_pred[0], qscale, h->fdec->i_row_satd[y], h->fdec->i_row_bits[y] );
-    if( h->sh.i_type != SLICE_TYPE_I && rc->qpm < h->fref[0][0]->f_row_qp[y] )
-        update_predictor( &rc->row_pred[1], qscale, h->fdec->i_row_satds[0][0][y], h->fdec->i_row_bits[y] );
+    if( !rc->b_reencode_active )
+    {
+        update_predictor( &rc->row_pred[0], qscale, h->fdec->i_row_satd[y], h->fdec->i_row_bits[y] );
+        if( h->sh.i_type != SLICE_TYPE_I && rc->qpm < h->fref[0][0]->f_row_qp[y] )
+            update_predictor( &rc->row_pred[1], qscale, h->fdec->i_row_satds[0][0][y], h->fdec->i_row_bits[y] );
+    }
 
     /* update ratecontrol per-mbpair in MBAFF */
     if( SLICE_MBAFF && !(y&1) )
+        return 0;
+    if( h->param.i_imx_class )
         return 0;
 
     /* FIXME: We don't currently support the case where there's a slice
@@ -1923,6 +1956,16 @@ float x264_ratecontrol_floor_lambda_scale( x264_t *h )
 
 #endif
 
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+/* Rounding offset from the golden-ratio sequence, so a fractional qp mixes the two
+ * neighbouring codes evenly over the picture. */
+static float imx_dither( x264_t *h )
+{
+    float t = h->mb.i_mb_xy * 0.61803398875f;
+    return t - floorf( t );
+}
+#endif
+
 int x264_ratecontrol_mb_qp( x264_t *h )
 {
     x264_emms();
@@ -1952,12 +1995,105 @@ int x264_ratecontrol_mb_qp( x264_t *h )
     /* The frame matrix is scaled by S, so pick the code on the effective grid
      * (qscale[code]*S), not the raw grid, to realize the quant AQ asked for. */
     if( MPEG2 && h->param.b_cqm_recenter && h->i_mpeg2_cqm_center_idx != MPEG2_CQM_CENTER_IDENTITY )
+    {
+        if( h->param.i_imx_class )
+            qp += imx_dither( h ) - 0.5f;
         rz = x264_clip3( x264_mpeg2_cqm_center_mb_code( h, qp ),
                          1, QP_MAX_SPEC_MPEG2 );
+    }
+    else if( h->param.i_imx_class )
+        rz = x264_clip3( qp + imx_dither( h ), i_qp_min, h->param.rc.i_qp_max );
     else
 #endif
     rz = x264_clip3( qp + 0.5f, i_qp_min, h->param.rc.i_qp_max );
     return rz;
+}
+
+/* IMX: search for the one qp that fills the picture's CBG.
+ * Returns: 0 = accept, 1 = re-encode at rc->qpm, -1 = give up (the picture overflows). */
+int x264_ratecontrol_check_reencode( x264_t *h, int frame_bits )
+{
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+    x264_ratecontrol_t *rc = h->rc;
+    int total_bits = frame_bits + h->out.i_nal * 4 * 8;
+    float max = rc->frame_size_maximum;
+    /* total_bits slightly undercounts the picture as written */
+    int fits = total_bits <= max - 1024;
+
+    if( !rc->i_reencode_count )
+        rc->f_imx_fit_qp = 1e9f, rc->f_imx_over_qp = -1e9f;
+    else
+    {
+        float lq = logf( mpeg2_neg_grid_qscale( h, rc->qpm ) / mpeg2_neg_grid_qscale( h, rc->f_imx_try_qp ) );
+        if( fabsf( lq ) > 0.005f )
+        {
+            float a = -logf( ( total_bits / max ) / rc->f_imx_try_fill ) / lq;
+            a = x264_clip3f( a, 0.3f, 2.f );
+            rc->f_imx_alpha = 0.7f * rc->f_imx_alpha + 0.3f * a;
+        }
+    }
+    rc->f_imx_try_qp = rc->qpm;
+    rc->f_imx_try_fill = total_bits / max;
+    if( fits )
+        rc->f_imx_fit_qp = X264_MIN( rc->f_imx_fit_qp, rc->qpm );
+    else
+        rc->f_imx_over_qp = X264_MAX( rc->f_imx_over_qp, rc->qpm );
+    int have_fit = rc->f_imx_fit_qp < 1e8f;
+    int have_over = rc->f_imx_over_qp > -1e8f;
+    int last = rc->i_reencode_count + 2 >= IMX_MAX_ENCODES;
+    int done = ( fits && total_bits >= IMX_ACCEPT * max )
+            || ( fits && rc->qpm <= rc->f_qp_floor + 1e-3f )
+            || ( have_fit && have_over && rc->f_imx_fit_qp - rc->f_imx_over_qp < 0.04f )
+            || rc->i_reencode_count + 1 >= IMX_MAX_ENCODES;
+    float next;
+    if( done || ( last && have_fit ) )
+    {
+        if( fits && rc->qpm == rc->f_imx_fit_qp )
+        {
+            rc->b_imx_have_last = 1;
+            rc->f_imx_last_qp = rc->qpm;
+            rc->f_imx_last_fill = total_bits / max;
+            rc->b_reencode_active = 0;
+            rc->i_reencode_count = 0;
+            return 0;
+        }
+        if( !fits && rc->qpm >= h->param.rc.i_qp_max - 0.125f )
+        {
+            rc->b_reencode_active = 0;
+            rc->i_reencode_count = 0;
+            return -1;
+        }
+        next = have_fit && rc->qpm != rc->f_imx_fit_qp ? rc->f_imx_fit_qp : X264_MIN( rc->qpm + 1.f, h->param.rc.i_qp_max );
+    }
+    else if( have_fit && have_over )
+        next = 0.5f * ( rc->f_imx_fit_qp + rc->f_imx_over_qp );
+    else
+    {
+        float q = mpeg2_neg_grid_qscale( h, rc->qpm ) * powf( total_bits / ( IMX_AIM * max ), 1.f / rc->f_imx_alpha );
+        next = mpeg2_neg_grid_code( h, q );
+        if( fits )
+            next = X264_MIN( next, rc->qpm - 0.05f );
+        else
+            next = X264_MAX( next, rc->qpm + 0.05f );
+        next = x264_clip3f( next, rc->f_qp_floor, h->param.rc.i_qp_max );
+        if( have_fit )
+            next = X264_MIN( next, rc->f_imx_fit_qp );
+    }
+    rc->qpm = next;
+
+    memset( h->fdec->i_row_bits, 0, h->mb.i_mb_height * sizeof(int) );
+    memset( h->fdec->f_row_qp, 0, h->mb.i_mb_height * sizeof(float) );
+    memset( h->fdec->f_row_qscale, 0, h->mb.i_mb_height * sizeof(float) );
+    rc->qpa_rc = rc->qpa_rc_prev = 0;
+    rc->qpa_aq = rc->qpa_aq_prev = 0;
+    h->fdec->f_qp_avg_rc = h->fdec->f_qp_avg_aq = 0;
+
+    rc->i_reencode_count++;
+    rc->b_reencode_active = 1;
+    return 1;
+#else
+    return 0;
+#endif
 }
 
 /* MPEG-2 adaptive scan, 2pass: the frame's own winning scan measured in the
@@ -2472,6 +2608,17 @@ static int update_vbv( x264_t *h, int bits )
         buffer_diff = (uint64_t)bitrate * h->sps->vui.i_num_units_in_tick * h->fenc->i_cpb_duration;
     rct->buffer_fill_final += buffer_diff;
     rct->buffer_fill_final_min += buffer_diff;
+
+#if HAVE_MPEG2
+    if( h->i_mpeg2_cbg_bytes && h->param.rc.b_filler )
+    {
+        filler = X264_MAX( 0, h->i_mpeg2_cbg_bytes - bits / 8 );
+        buffer_diff = (uint64_t)filler * 8 * h->sps->vui.i_time_scale;
+        rct->buffer_fill_final -= buffer_diff;
+        rct->buffer_fill_final_min -= buffer_diff;
+        return filler;
+    }
+#endif
 
     if( rct->buffer_fill_final > buffer_size )
     {

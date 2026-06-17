@@ -980,6 +980,83 @@ static int validate_parameters( x264_t *h, int b_open )
         }
     }
 
+#if HAVE_MPEG2
+    if( h->param.i_imx_class )
+    {
+        int mbits = h->param.i_imx_class;
+        if( !MPEG2 )
+        {
+            x264_log( h, X264_LOG_ERROR, "IMX requires MPEG-2\n" );
+            return -1;
+        }
+#if X264_CHROMA_FORMAT && X264_CHROMA_FORMAT != CHROMA_422
+        x264_log( h, X264_LOG_ERROR, "IMX requires a build with 4:2:2 support\n" );
+        return -1;
+#endif
+        if( mbits != 50 && mbits != 40 && mbits != 30 )
+        {
+            x264_log( h, X264_LOG_ERROR, "invalid IMX class %d (must be 50, 40 or 30)\n", mbits );
+            return -1;
+        }
+        /* 625/50: 720x608 25fps; 525/60: 720x512 30000/1001fps. */
+        int b_625 = h->param.i_fps_num == 25 && h->param.i_fps_den == 1;
+        int b_525 = h->param.i_fps_num == 30000 && h->param.i_fps_den == 1001;
+        if( !b_625 && !b_525 )
+        {
+            x264_log( h, X264_LOG_ERROR, "IMX requires 25 or 30000/1001 fps\n" );
+            return -1;
+        }
+        if( h->param.i_width != 720 || h->param.i_height != (b_625 ? 608 : 512) )
+        {
+            x264_log( h, X264_LOG_ERROR, "IMX requires 720x%d for %s\n", b_625 ? 608 : 512, b_625 ? "PAL 625/50" : "NTSC 525/60" );
+            return -1;
+        }
+        if( i_csp < X264_CSP_I422 || i_csp >= X264_CSP_I444 )
+        {
+            x264_log( h, X264_LOG_ERROR, "IMX requires 4:2:2 encoding (use --output-csp i422)\n" );
+            return -1;
+        }
+
+        /* Exact bytes per the SMPTE 356M/365M operating points. */
+        static const int cbg_bytes[2][3] = /* [625|525][50|40|30] */
+        {
+            { 250000, 200000, 150000 },
+            { 208541, 166833, 125125 },
+        };
+        int rate_idx = mbits == 50 ? 0 : mbits == 40 ? 1 : 2;
+        h->i_mpeg2_cbg_bytes = cbg_bytes[b_525][rate_idx];
+
+        h->param.b_mpeg2 = 1;
+        h->param.b_422_profile = 1;
+        h->param.i_level_idc = X264_MPEG2_LEVEL_MAIN;
+        if( h->param.b_interlaced && !h->param.b_tff )
+            x264_log( h, X264_LOG_WARNING, "IMX requires top field first; bottom-field-first input will be "
+                      "relabeled, not converted (shift the picture down one line, e.g. crop the last line "
+                      "and pad one at the top)\n" );
+        h->param.b_interlaced = 1;
+        h->param.b_tff = 1;
+        h->param.i_keyint_max = 1;
+        h->param.i_bframe = 0;
+        h->param.i_intra_dc_precision = X264_INTRA_DC_10_BIT;
+        h->param.b_nonlinear_quant = 1;
+        h->param.b_alt_intra_vlc = 1;
+        h->mb.b_adaptive_intra_vlc = 0;
+        h->param.b_alternate_scan = 0;
+        h->mb.b_adaptive_scan = 0;
+        h->param.i_slice_max_mbs = 1;
+        if( h->param.vui.i_aspect_ratio_information == X264_MPEG2_DAR_AUTO &&
+            !h->param.vui.i_sar_width && !h->param.vui.i_sar_height )
+            h->param.vui.i_aspect_ratio_information = X264_MPEG2_DAR_43;
+
+        h->param.rc.i_rc_method = X264_RC_ABR;
+        h->param.rc.i_bitrate =
+        h->param.rc.i_vbv_max_bitrate = mbits * 1000;
+        h->param.rc.i_vbv_buffer_size = (int)((int64_t)mbits * 1000
+            * h->param.i_fps_den / h->param.i_fps_num);
+        h->param.rc.f_vbv_buffer_init = 1.0;
+    }
+#endif
+
     h->param.rc.f_rf_constant = x264_clip3f( h->param.rc.f_rf_constant, -QP_BD_OFFSET, 51 );
     h->param.rc.f_rf_constant_max = x264_clip3f( h->param.rc.f_rf_constant_max, -QP_BD_OFFSET, 51 );
     h->param.rc.i_qp_constant = x264_clip3( h->param.rc.i_qp_constant, -1, QP_MAX );
@@ -3604,6 +3681,31 @@ fail:
     return (void *)-1;
 }
 
+#if HAVE_MPEG2
+static void imx_restart_picture( x264_t *h )
+{
+    h->out.bs = h->reencode_bs_bak;
+    h->out.i_nal = h->reencode_nal_bak;
+    h->reencode_global_qp = x264_ratecontrol_qp( h );
+    h->fdec->i_qpplus1 = h->reencode_global_qp + 1;
+    slice_init( h, h->reencode_nal_type, h->reencode_global_qp );
+}
+
+static void *imx_slices_write( x264_t *h )
+{
+    h->mb.b_imx_reuse = 0;
+    for( ;; )
+    {
+        if( slices_write( h ) )
+            return (void *)-1;
+        if( x264_ratecontrol_check_reencode( h, bs_pos( &h->out.bs ) ) <= 0 )
+            return (void *)0;
+        imx_restart_picture( h );
+        h->mb.b_imx_reuse = 1;
+    }
+}
+#endif
+
 static int threaded_slices_write( x264_t *h )
 {
     int round_bias = h->param.i_avcintra_class ? 0 : h->param.i_slice_count/2;
@@ -4061,7 +4163,7 @@ int     x264_encoder_encode( x264_t *h,
     }
 
 #if HAVE_MPEG2
-    h->b_defer_pic_header = MPEG2 &&
+    h->b_defer_pic_header = MPEG2 && !h->param.i_imx_class &&
                             h->param.i_nal_hrd == X264_NAL_HRD_CBR &&
                             h->sps->b_mpeg2_vbv_delay_representable;
     if( MPEG2 )
@@ -4139,7 +4241,7 @@ int     x264_encoder_encode( x264_t *h,
                 overhead += h->out.nal[h->out.i_nal-1].i_payload + STRUCTURE_OVERHEAD;
             }
 
-            if( h->fenc->b_keyframe && h->fenc->i_frame == 0 )
+            if( h->fenc->b_keyframe && h->fenc->i_frame == 0 && !h->param.i_imx_class )
             {
                 /* identify ourself */
                 nal_start( h, MPEG2_USER_DATA, NAL_PRIORITY_HIGHEST );
@@ -4497,6 +4599,16 @@ int     x264_encoder_encode( x264_t *h,
 #endif
 
     /* ------------------------ Create slice header  ----------------------- */
+#if HAVE_MPEG2
+    if( h->param.i_imx_class )
+    {
+        h->reencode_bs_bak    = h->out.bs;
+        h->reencode_nal_bak   = h->out.i_nal;
+        h->reencode_nal_type  = i_nal_type;
+        h->reencode_global_qp = i_global_qp;
+    }
+#endif
+
     slice_init( h, i_nal_type, i_global_qp );
 
     /*------------------------- Weights -------------------------------------*/
@@ -4511,9 +4623,16 @@ int     x264_encoder_encode( x264_t *h,
     /* Write frame */
     h->i_threadslice_start = 0;
     h->i_threadslice_end = h->mb.i_mb_height;
+
+
+    void *(*write)( x264_t * ) = slices_write;
+#if HAVE_MPEG2
+    if( h->param.i_imx_class )
+        write = imx_slices_write;
+#endif
     if( h->i_thread_frames > 1 )
     {
-        x264_threadpool_run( h->threadpool, (void*)slices_write, h );
+        x264_threadpool_run( h->threadpool, (void*)write, h );
         h->b_thread_active = 1;
     }
     else if( h->param.b_sliced_threads )
@@ -4522,7 +4641,7 @@ int     x264_encoder_encode( x264_t *h,
             return -1;
     }
     else
-        if( (intptr_t)slices_write( h ) )
+        if( (intptr_t)write( h ) )
             return -1;
 
     return encoder_frame_end( thread_oldest, thread_current, pp_nal, pi_nal, pic_out );
@@ -4540,6 +4659,23 @@ static int encoder_frame_end( x264_t *h, x264_t *thread_current,
         if( (intptr_t)x264_threadpool_wait( h->threadpool, h ) )
             return -1;
     }
+
+#if HAVE_MPEG2
+    if( h->param.i_imx_class )
+    {
+        if( h->param.b_sliced_threads )
+            while( x264_ratecontrol_check_reencode( h, bs_pos( &h->out.bs ) ) > 0 )
+            {
+                imx_restart_picture( h );
+                h->mb.b_imx_reuse = 1;
+                if( threaded_slices_write( h ) )
+                    return -1;
+            }
+        h->mb.b_imx_reuse = 0;
+        pic_out->i_qpplus1 = h->fdec->i_qpplus1;
+    }
+#endif
+
     if( !h->out.i_nal )
     {
         pic_out->i_type = X264_TYPE_AUTO;

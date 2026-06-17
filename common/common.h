@@ -359,8 +359,14 @@ struct x264_t
     /* MPEG-2: max MBs per slice, clamped to the row. 0 = one slice per row.
      * Derived from param.i_slice_max_mbs at encoder open. */
     int             i_mpeg2_slice_max_mbs;
+    int             i_mpeg2_cbg_bytes;
     int             i_mpeg2_vbv_delay;
     int             b_defer_pic_header;
+
+    bs_t            reencode_bs_bak;
+    int             reencode_nal_bak;
+    int             reencode_nal_type;
+    int             reencode_global_qp;
 #endif
 
     x264_t          *thread[X264_THREAD_MAX+1];
@@ -649,11 +655,14 @@ struct x264_t
         /* subsequent variables are either thread-local or constant,
          * and won't be copied from one thread to another */
 
+        int     b_imx_reuse;                /* MPEG-2 IMX: re-encoding the picture with its first encode's field_dct */
+
         /* mb table */
         uint8_t *base;                      /* base pointer for all malloced data in this mb */
         int8_t  *type;                      /* mb type */
         uint8_t *partition;                 /* mb partition */
         int8_t  *qp;                        /* mb qp */
+        int8_t  *field_dct;                 /* MPEG-2 IMX: b_field_dct of each MB */
         int16_t *cbp;                       /* mb cbp: 0x0?: luma, 0x?0: chroma, 0x100: luma dc, 0x200 and 0x400: chroma dc, 0x1000 PCM (all set for PCM) */
         int8_t  (*intra4x4_pred_mode)[8];   /* intra4x4 pred mode. for non I4x4 set to I_PRED_4x4_DC(2) */
                                             /* actually has only 7 entries; set to 8 for write-combining optimizations */

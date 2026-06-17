@@ -83,6 +83,8 @@ int  x264_ratecontrol_mb_qp( x264_t *h );
 #define x264_ratecontrol_floor_lambda_scale x264_template(ratecontrol_floor_lambda_scale)
 float x264_ratecontrol_floor_lambda_scale( x264_t *h );
 #endif
+#define x264_ratecontrol_check_reencode x264_template(ratecontrol_check_reencode)
+int  x264_ratecontrol_check_reencode( x264_t *h, int frame_bits );
 #define x264_ratecontrol_end x264_template(ratecontrol_end)
 int  x264_ratecontrol_end( x264_t *, int bits, int *filler );
 #define x264_ratecontrol_summary x264_template(ratecontrol_summary)
