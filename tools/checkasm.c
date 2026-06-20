@@ -2876,6 +2876,535 @@ static int check_quant_mpeg2( uint32_t cpu_ref, uint32_t cpu_new )
     return ret;
 }
 
+/* encoder/rdo.c, filled by x264_rdo_init() */
+extern uint16_t x264_mpeg2_coef_bits_tab[2][41][32];
+
+/* The trellis overwrites dct with the reconstruction, so every benchmarked call
+ * starts from a fresh copy of the input. The C and asm sides are separate
+ * functions because the bench output keys its rows on the function pointer. */
+typedef struct
+{
+    x264_quant_function_t quantf;
+    x264_zigzag_function_t zz_p, zz_i;
+} trellis_bench_tab_t;
+static trellis_bench_tab_t trellis_bench_tab[2];
+
+static void trellis_bench_set( x264_t *h, int side )
+{
+    h->quantf = trellis_bench_tab[side].quantf;
+    h->zigzagf_progressive = trellis_bench_tab[side].zz_p;
+    h->zigzagf_interlaced = trellis_bench_tab[side].zz_i;
+}
+
+static int trellis_8x8_bench_c( x264_t *h, dctcoef src[2][64], dctcoef dct[4][64], int cat, int qp, int intra )
+{
+    trellis_bench_set( h, 0 );
+    memcpy( dct[0], src[0], 64*sizeof(dctcoef) );
+    return x264_quant_8x8_trellis_mpeg2( h, dct[0], dct[2], cat, qp, intra );
+}
+
+static int trellis_8x8_bench_a( x264_t *h, dctcoef src[2][64], dctcoef dct[4][64], int cat, int qp, int intra )
+{
+    trellis_bench_set( h, 1 );
+    memcpy( dct[0], src[0], 64*sizeof(dctcoef) );
+    return x264_quant_8x8_trellis_mpeg2( h, dct[0], dct[2], cat, qp, intra );
+}
+
+static int trellis_8x8_x2_bench_c( x264_t *h, dctcoef src[2][64], dctcoef dct[4][64], int cat, int qp, int intra )
+{
+    trellis_bench_set( h, 0 );
+    memcpy( dct, src, 2*64*sizeof(dctcoef) );
+    return x264_quant_8x8_trellis_mpeg2_x2( h, dct[0], dct[1], dct[2], dct[3], cat, qp, intra );
+}
+
+static int trellis_8x8_x2_bench_a( x264_t *h, dctcoef src[2][64], dctcoef dct[4][64], int cat, int qp, int intra )
+{
+    trellis_bench_set( h, 1 );
+    memcpy( dct, src, 2*64*sizeof(dctcoef) );
+    return x264_quant_8x8_trellis_mpeg2_x2( h, dct[0], dct[1], dct[2], dct[3], cat, qp, intra );
+}
+
+/* Outside the test loop so the bench macro's locals shadow nothing. */
+static void trellis_bench_mpeg2( x264_t *h, uint32_t cpu_new, int x2, dctcoef src[2][64],
+                                 dctcoef dct_c[4][64], dctcoef dct_a[4][64], int cat, int qp, int intra )
+{
+    int ok = 1;
+    if( x2 )
+    {
+        set_func_name( "trellis_8x8_mpeg2_x2" );
+        call_c2( trellis_8x8_x2_bench_c, h, src, dct_c, cat, qp, intra );
+        call_a2( trellis_8x8_x2_bench_a, h, src, dct_a, cat, qp, intra );
+    }
+    else
+    {
+        set_func_name( "trellis_8x8_mpeg2" );
+        call_c2( trellis_8x8_bench_c, h, src, dct_c, cat, qp, intra );
+        call_a2( trellis_8x8_bench_a, h, src, dct_a, cat, qp, intra );
+    }
+    set_func_name( "quant_8x8_trellis_mpeg2" );
+}
+
+static int check_trellis_mpeg2( uint32_t cpu_ref, uint32_t cpu_new )
+{
+    x264_quant_function_t qf_c, qf_ref, qf_a;
+    int ret = 0, ok = 1, used_asm = 0;
+    x264_t h_buf;
+    x264_t *h = &h_buf;
+    memset( h, 0, sizeof(*h) );
+    h->sps->i_chroma_format_idc = 1;
+    h->param.b_mpeg2 = 1;
+    x264_param_default( &h->param );
+    x264_param_apply_profile( &h->param, "high" );
+
+    x264_quant_init( h, 0, &qf_c );
+    x264_quant_init( h, cpu_ref, &qf_ref );
+    x264_quant_init( h, cpu_new, &qf_a );
+
+
+    if( qf_a.trellis_rate_build_mpeg2 != qf_ref.trellis_rate_build_mpeg2 )
+    {
+        ALIGNED_ARRAY_64( int64_t, dst1,[32] );
+        ALIGNED_ARRAY_64( int64_t, dst2,[32] );
+        uint16_t bits[32];
+        set_func_name( "trellis_rate_build_mpeg2" );
+        used_asm = 1;
+        ok = 1;
+        for( int t = 0; t < 200 && ok; t++ )
+        {
+            for( int i = 0; i < 32; i++ )
+                bits[i] = rand() & 0x3f;           // VLC sizes are small (<= ~24)
+            int64_t lambda = (rand30() & 0x3ffff) + 1;
+            call_c1( qf_c.trellis_rate_build_mpeg2, dst1, bits, lambda );
+            call_a1( qf_a.trellis_rate_build_mpeg2, dst2, bits, lambda );
+            if( memcmp( dst1, dst2, 32*sizeof(int64_t) ) )
+            {
+                ok = 0;
+                fprintf( stderr, "trellis_rate_build_mpeg2 [FAILED]\n" );
+                break;
+            }
+            call_c2( qf_c.trellis_rate_build_mpeg2, dst1, bits, lambda );
+            call_a2( qf_a.trellis_rate_build_mpeg2, dst2, bits, lambda );
+        }
+    }
+    report( "trellis rate mpeg2 :" );
+
+    if( qf_a.trellis_setup_mpeg2 != qf_ref.trellis_setup_mpeg2 )
+    {
+        ALIGNED_ARRAY_64( uint16_t, n1,[64] ); ALIGNED_ARRAY_64( uint16_t, n2,[64] );
+        ALIGNED_ARRAY_64( int32_t, g1,[128] ); ALIGNED_ARRAY_64( int32_t, g2,[128] );
+        ALIGNED_ARRAY_64( dctcoef, dct,[64] );
+        ALIGNED_ARRAY_64( udctcoef, mf,[64] );
+        ALIGNED_ARRAY_64( udctcoef, bias0,[64] );
+        ALIGNED_ARRAY_64( int, dqmf,[64] );
+        set_func_name( "trellis_setup_mpeg2" );
+        used_asm = 1;
+        ok = 1;
+        for( int t = 0; t < 300 && ok; t++ )
+        {
+            int intra = t & 1;
+            for( int i = 0; i < 64; i++ )
+            {
+                /* full forward-DCT coefficient range; mf/bias0/dequant_mf in the
+                 * ranges the MPEG-2 cqm produces. Every 4th iteration draws
+                 * coefficients from {-1,0,1}, which quantize to 0 for any mf in
+                 * [1,0x4000] ((bias0+1)*mf <= 32768+mf < 65536), exercising the
+                 * all-zero early-out (return 0, gain untouched). */
+                dct[i] = (t & 3) == 3 ? rand() % 3 - 1 : (rand30() % 32767) - 16383;
+                mf[i] = 1 + rand() % 0x4000;
+                bias0[i] = (1<<15) / mf[i];
+                dqmf[i] = 2 + rand() % 0xfffe;
+            }
+            /* intra with all-zero AC under a large DC: the DC must not count */
+            if( (t & 7) == 7 )
+                dct[0] = 16000;
+            /* identical sentinel in both gain buffers: the memcmp below then
+             * also verifies they stay untouched when the return is 0. */
+            memset( g1, 0xCD, 128*sizeof(int32_t) ); memset( g2, 0xCD, 128*sizeof(int32_t) );
+            int any_c = call_c1( qf_c.trellis_setup_mpeg2, n1, g1, dct, mf, bias0, dqmf, intra );
+            int any_a = call_a1( qf_a.trellis_setup_mpeg2, n2, g2, dct, mf, bias0, dqmf, intra );
+            if( any_c != any_a || memcmp(n1,n2,64*sizeof(uint16_t)) || memcmp(g1,g2,128*sizeof(int32_t)) )
+            {
+                ok = 0;
+                fprintf( stderr, "trellis_setup_mpeg2(intra=%d) [FAILED]\n", intra );
+                if( any_c != any_a )
+                    fprintf( stderr, "  return c=%d a=%d\n", any_c, any_a );
+                for( int i=0;i<64;i++ ) if(n1[i]!=n2[i]) { fprintf(stderr,"  n[%d] c=%d a=%d (dct=%d mf=%d b0=%d dq=%d)\n",i,n1[i],n2[i],dct[i],mf[i],bias0[i],dqmf[i]); break; }
+                for( int i=0;i<128;i++ ) if(g1[i]!=g2[i]) { fprintf(stderr,"  gain[%d][%d] c=%d a=%d (dct=%d dq=%d)\n",i>>6,i&63,g1[i],g2[i],dct[i&63],dqmf[i&63]); break; }
+                break;
+            }
+            call_c2( qf_c.trellis_setup_mpeg2, n1, g1, dct, mf, bias0, dqmf, intra );
+            call_a2( qf_a.trellis_setup_mpeg2, n2, g2, dct, mf, bias0, dqmf, intra );
+        }
+    }
+    report( "trellis setup mpeg2 :" );
+
+    if( qf_a.trellis_dp_mpeg2 != qf_ref.trellis_dp_mpeg2 ||
+        qf_a.trellis_dp_small_mpeg2 != qf_ref.trellis_dp_small_mpeg2 )
+    {
+        ALIGNED_ARRAY_64( uint16_t, n,[64] );
+        ALIGNED_ARRAY_64( int32_t, gain,[128] );
+        ALIGNED_ARRAY_64( int64_t, rate,[41],[32] );
+        int64_t esc_row[32];
+        uint8_t scan[64], list[64];
+        int back1[64], back2[64], lev1[64], lev2[64];
+        x264_rdo_init();
+        set_func_name( "trellis_dp_mpeg2" );
+        used_asm = 1;
+        ok = 1;
+        for( int t = 0; t < 1000 && ok; t++ )
+        {
+            /* half the cases from the real VLC tables: frequent ties */
+            int real = !(t & 2);
+            int intra = t & 1;
+            /* random scan permutation: the DP is agnostic to the actual zigzag */
+            for( int i = 0; i < 64; i++ )
+                scan[i] = i;
+            for( int i = 63; i > 0; i-- )
+            {
+                int j = rand() % (i+1);
+                uint8_t tmp = scan[i]; scan[i] = scan[j]; scan[j] = tmp;
+            }
+            /* candidate levels: variable density; occasionally > 40 (escape row) */
+            int density = 1 + t % 40;
+            for( int f = 0; f < 64; f++ )
+                n[f] = rand() % 64 < density ? 1 + rand() % ((t & 4) ? 60 : 8) : 0;
+            /* force the inter first-coefficient magnitude-1 special case sometimes */
+            if( !(t & 7) )
+                n[scan[intra]] = 1 + rand() % 2;
+            int cnt = 0;
+            for( int s = intra; s < 64; s++ )
+                if( n[scan[s]] )
+                    list[cnt++] = s;
+            if( cnt < 2 )
+                continue; /* caller contract: cnt <= 1 never reaches the DP */
+            int max_lev = 0;
+            for( int i = 0; i < cnt; i++ )
+                max_lev = X264_MAX( max_lev, n[scan[list[i]]] );
+            max_lev = X264_MIN( max_lev, 40 );
+            int64_t lambda = real ? 128 * (1 + rand() % 64) : 1 + rand() % (1<<20);
+            int64_t esc_lam = 24 * lambda;
+            for( int L = 1; L <= max_lev; L++ )
+                for( int run = 0; run < 32; run++ )
+                    rate[L][run] = real ? x264_mpeg2_coef_bits_tab[intra & (t >> 3)][L][run] * lambda
+                                        : ((int64_t)rand() << 10 ^ rand()) & ((1ULL<<40)-1);
+            for( int run = 0; run < 32; run++ )
+                esc_row[run] = esc_lam;
+            /* gains over the full int32 range trellis_setup_mpeg2 can produce */
+            for( int f = 0; f < 128; f++ )
+                gain[f] = real ? -(int32_t)(rand() % (lambda / 4)) : (int32_t)(rand30() % 1600000001) - 1342177280;
+            memset( back1, 0xCD, sizeof(back1) ); memset( back2, 0xCD, sizeof(back2) );
+            memset( lev1, 0xCD, sizeof(lev1) );   memset( lev2, 0xCD, sizeof(lev2) );
+            x264_trellis_dp_ctx_t ctx;
+            ctx.n = n;
+            ctx.gain = gain;
+            ctx.scan = scan;
+            ctx.list = list;
+            ctx.cnt = cnt;
+            ctx.first = intra;
+            ctx.inter = !intra;
+            ctx.lambda = lambda;
+            ctx.esc_lam = esc_lam;
+            ctx.rate_lam = (const int64_t (*)[32])rate;
+            ctx.max_lev = max_lev;
+            ctx.esc_row = esc_row;
+            ctx.back = back1;
+            ctx.lev = lev1;
+            int last_c = call_c1( qf_c.trellis_dp_mpeg2, &ctx );
+            ctx.back = back2;
+            ctx.lev = lev2;
+            int last_a = call_a1( qf_a.trellis_dp_mpeg2, &ctx );
+            if( last_c != last_a || memcmp( back1, back2, sizeof(back1) ) ||
+                memcmp( lev1, lev2, sizeof(lev1) ) )
+            {
+                ok = 0;
+                fprintf( stderr, "trellis_dp_mpeg2(intra=%d cnt=%d) [FAILED]\n", intra, cnt );
+                if( last_c != last_a )
+                    fprintf( stderr, "  best_last c=%d a=%d\n", last_c, last_a );
+                for( int i=0;i<64;i++ ) if(back1[i]!=back2[i]) { fprintf(stderr,"  back[%d] c=%d a=%d\n",i,back1[i],back2[i]); break; }
+                for( int i=0;i<64;i++ ) if(lev1[i]!=lev2[i]) { fprintf(stderr,"  lev[%d] c=%d a=%d\n",i,lev1[i],lev2[i]); break; }
+                break;
+            }
+            if( qf_a.trellis_dp_small_mpeg2 )
+            {
+                ALIGNED_ARRAY_64( int64_t, rate_k,[41],[32] );
+                int64_t esc_k[32];
+                for( int L = 1; L <= max_lev; L++ )
+                    for( int run = 0; run < 32; run++ )
+                        rate_k[L][run] = rate[L][run] << 8;
+                for( int run = 0; run < 32; run++ )
+                    esc_k[run] = esc_row[run] << 8;
+                x264_trellis_dp_ctx_t ctx_k = ctx;
+                ctx_k.lambda = lambda << 8;
+                ctx_k.esc_lam = esc_lam << 8;
+                ctx_k.rate_lam = (const int64_t (*)[32])rate_k;
+                ctx_k.esc_row = esc_k;
+                memset( back2, 0xCD, sizeof(back2) ); memset( lev2, 0xCD, sizeof(lev2) );
+                ctx_k.back = back2;
+                ctx_k.lev = lev2;
+                int last_s = qf_a.trellis_dp_small_mpeg2( &ctx_k );
+                if( last_c != last_s || memcmp( back1, back2, sizeof(back1) ) ||
+                    memcmp( lev1, lev2, sizeof(lev1) ) )
+                {
+                    ok = 0;
+                    fprintf( stderr, "trellis_dp_small_mpeg2(intra=%d cnt=%d real=%d) [FAILED]\n", intra, cnt, real );
+                    break;
+                }
+            }
+            ctx.back = back1;
+            ctx.lev = lev1;
+            call_c2( qf_c.trellis_dp_mpeg2, &ctx );
+            ctx.back = back2;
+            ctx.lev = lev2;
+            call_a2( qf_a.trellis_dp_mpeg2, &ctx );
+        }
+    }
+    report( "trellis dp mpeg2 :" );
+
+    if( qf_a.trellis_list_mpeg2 != qf_ref.trellis_list_mpeg2 )
+    {
+        ALIGNED_ARRAY_64( uint16_t, n,[64] );
+        uint8_t scan[64];
+        uint8_t list1[64], list2[64];
+        set_func_name( "trellis_list_mpeg2" );
+        used_asm = 1;
+        ok = 1;
+        for( int t = 0; t < 500 && ok; t++ )
+        {
+            for( int i = 0; i < 64; i++ )
+                scan[i] = i;
+            for( int i = 63; i > 0; i-- )
+            {
+                int j = rand() % (i+1);
+                uint8_t tmp = scan[i]; scan[i] = scan[j]; scan[j] = tmp;
+            }
+            int density = t % 65; /* 0 (all-zero) .. 64 (all nonzero) */
+            for( int f = 0; f < 64; f++ )
+                n[f] = rand() % 64 < density ? 1 + rand() % 2047 : 0;
+            memset( list1, 0xCD, sizeof(list1) );
+            memset( list2, 0xCD, sizeof(list2) );
+            int c1 = call_c1( qf_c.trellis_list_mpeg2, list1, n, scan );
+            int c2 = call_a1( qf_a.trellis_list_mpeg2, list2, n, scan );
+            /* entries past the count are undefined; compare only the count */
+            if( c1 != c2 || memcmp( list1, list2, c1 ) )
+            {
+                ok = 0;
+                fprintf( stderr, "trellis_list_mpeg2(density=%d): cnt c=%d a=%d [FAILED]\n",
+                         density, c1, c2 );
+                break;
+            }
+            call_c2( qf_c.trellis_list_mpeg2, list1, n, scan );
+            call_a2( qf_a.trellis_list_mpeg2, list2, n, scan );
+        }
+    }
+    report( "trellis list mpeg2 :" );
+
+    if( qf_a.trellis_finish_mpeg2 != qf_ref.trellis_finish_mpeg2 )
+    {
+        ALIGNED_ARRAY_64( dctcoef, dct0,[64] );
+        ALIGNED_ARRAY_64( dctcoef, dct1,[64] );
+        ALIGNED_ARRAY_64( dctcoef, dct2,[64] );
+        ALIGNED_ARRAY_64( dctcoef, flat1,[64] );
+        ALIGNED_ARRAY_64( dctcoef, flat2,[64] );
+        ALIGNED_ARRAY_64( uint16_t, n,[64] );
+        ALIGNED_ARRAY_64( int, dq,[64] );
+        set_func_name( "trellis_finish_mpeg2" );
+        used_asm = 1;
+        ok = 1;
+        for( int t = 0; t < 4096 && ok; t++ )
+        {
+            x264_trellis_fctx_t f;
+            int density = t % 65;
+            f.kept = f.nm1 = 0;
+            for( int i = 0; i < 64; i++ )
+            {
+                /* a level times its dequant step stays near the coefficient's
+                 * magnitude (the C dequant keeps it in int16 before clipping);
+                 * small steps take n past the escape clip */
+                dq[i] = 1 + rand() % ((t & 4) ? 0x7fff : 255);
+                int nmax = X264_MIN( 4096, 0x1ffff / dq[i] );
+                n[i] = 1 + rand() % X264_MAX( 1, (t & 3) ? X264_MIN( nmax, 64 ) : nmax );
+                dct0[i] = (rand() & 0x7fff) - 0x4000;
+                if( !dct0[i] )
+                    dct0[i] = 1;
+                if( rand() % 64 < density )
+                {
+                    f.kept |= 1ULL << i;
+                    if( n[i] >= 2 && (rand() & 1) )
+                        f.nm1 |= 1ULL << i;
+                }
+            }
+            f.n = n;
+            f.dequant_mf = dq;
+            f.intra = t & 8 ? 1 : 0;
+            if( f.intra )
+                f.kept &= ~1ULL;
+            f.dc = f.intra && (t & 16) ? rand() % 2048 : 0;
+            f.dc_shift = (t >> 5) & 3;
+            memcpy( dct1, dct0, 64*sizeof(dctcoef) );
+            memcpy( dct2, dct0, 64*sizeof(dctcoef) );
+            memset( flat1, 0xCD, 64*sizeof(dctcoef) );
+            memset( flat2, 0xCD, 64*sizeof(dctcoef) );
+            int r1 = call_c1( qf_c.trellis_finish_mpeg2, dct1, flat1, &f );
+            int r2 = call_a1( qf_a.trellis_finish_mpeg2, dct2, flat2, &f );
+            if( r1 != r2 || memcmp( dct1, dct2, 64*sizeof(dctcoef) ) || (r1 && memcmp( flat1, flat2, 64*sizeof(dctcoef) )) )
+            {
+                ok = 0;
+                fprintf( stderr, "trellis_finish_mpeg2(intra=%d density=%d): ret c=%d a=%d [FAILED]\n",
+                         f.intra, density, r1, r2 );
+                for( int i = 0; i < 64; i++ )
+                    if( dct1[i] != dct2[i] || (r1 && flat1[i] != flat2[i]) )
+                        fprintf( stderr, "  [%d] n=%d kept=%d nm1=%d dct0=%d dq=%d: flat c=%d a=%d dct c=%d a=%d\n", i, n[i],
+                                 (int)(f.kept>>i&1), (int)(f.nm1>>i&1), dct0[i], dq[i], flat1[i], flat2[i], dct1[i], dct2[i] );
+                break;
+            }
+            memcpy( dct1, dct0, 64*sizeof(dctcoef) );
+            memcpy( dct2, dct0, 64*sizeof(dctcoef) );
+            call_c2( qf_c.trellis_finish_mpeg2, dct1, flat1, &f );
+            call_a2( qf_a.trellis_finish_mpeg2, dct2, flat2, &f );
+        }
+    }
+    report( "trellis finish mpeg2 :" );
+
+    if( qf_a.trellis_setup_mpeg2 != qf_ref.trellis_setup_mpeg2 ||
+        qf_a.trellis_dp_mpeg2 != qf_ref.trellis_dp_mpeg2 ||
+        qf_a.trellis_list_mpeg2 != qf_ref.trellis_list_mpeg2 ||
+        qf_a.trellis_rate_build_mpeg2 != qf_ref.trellis_rate_build_mpeg2 ||
+        qf_a.trellis_8x8_mpeg2 != qf_ref.trellis_8x8_mpeg2 ||
+        qf_a.trellis_8x8_mpeg2_x2 != qf_ref.trellis_8x8_mpeg2_x2 )
+    {
+        /* Whole-pipeline cross-check: run the actual encoder-side trellis
+         * (x264_quant_8x8_trellis_mpeg2) with the C function table vs the asm
+         * table installed in h->quantf, over real quant tables. Catches
+         * asm-contract or integration mismatches the per-function tests'
+         * synthetic inputs can miss. */
+        ALIGNED_ARRAY_64( dctcoef, dct1,[64] );
+        ALIGNED_ARRAY_64( dctcoef, dct2,[64] );
+        ALIGNED_ARRAY_64( dctcoef, lev1,[64] );
+        ALIGNED_ARRAY_64( dctcoef, lev2,[64] );
+        ALIGNED_ARRAY_64( dctcoef, pair1,[4],[64] ); /* dct0, dct1, level0, level1 */
+        ALIGNED_ARRAY_64( dctcoef, pair2,[4],[64] );
+        ALIGNED_ARRAY_64( dctcoef, bench_src,[2],[64] );
+        static const int lam2s[4] = { 1, 32, 700, 9000 };
+        /* the C side gets C scans, the asm side its own */
+        x264_zigzag_function_t zz_cp, zz_ci, zz_ap, zz_ai;
+        x264_zigzag_init( 0, &zz_cp, &zz_ci, 1 );
+        x264_zigzag_init( cpu_new, &zz_ap, &zz_ai, 1 );
+        x264_rdo_init(); /* the VLC size tables the rate model reads */
+        x264_mc_init( cpu_new, &h->mc, 0, 1 );
+        set_func_name( "quant_8x8_trellis_mpeg2" );
+        used_asm = 1;
+        ok = 1;
+        x264_frame_t dummy_fenc;
+        memset( &dummy_fenc, 0, sizeof(dummy_fenc) );
+        h->fenc = &dummy_fenc;
+        h->param.b_nonlinear_quant = 1;
+        for( int i = 0; i < 8; i++ )
+            h->sps->scaling_list[i] = x264_cqm_flat16;
+        h->sps->scaling_list[CQM_8IY] = x264_cqm_intra_mpeg2;
+        h->sps->scaling_list[CQM_8IC] = x264_cqm_intra_mpeg2;
+        h->param.i_cqm_preset = h->sps->i_cqm_preset = X264_CQM_FLAT;
+        x264_cqm_init_mpeg2( h );
+        trellis_bench_tab[0] = (trellis_bench_tab_t){ qf_c, zz_cp, zz_ci };
+        trellis_bench_tab[1] = (trellis_bench_tab_t){ qf_a, zz_ap, zz_ai };
+        for( int t = 0; t < 16384 && ok; t++ )
+        {
+            int intra = t & 1;
+            int qp = 1 + t % 31;
+            h->fenc->b_alternate_scan = h->param.b_alternate_scan = (t >> 1) & 1;
+            h->fenc->b_alt_intra_vlc = (t >> 6) & 1;
+            h->mb.i_trellis_lambda2_mpeg2 = lam2s[(t >> 2) & 3];
+            int mode = (t >> 4) % 5;
+            /* the pair's second block: another mode, or one that quantizes to
+             * (almost) nothing, so pairs mix list lengths and trivial blocks */
+            int mode_b = (mode + 1 + ((t >> 7) % 5)) % 6;
+            for( int b = 0; b < 2; b++ )
+            {
+                dctcoef *d = b ? pair1[1] : dct1;
+                int m = b ? mode_b : mode;
+                for( int i = 0; i < 64; i++ )
+                {
+                    if( m == 0 )      /* sparse */
+                        d[i] = (rand() & 15) ? 0 : (rand() & 0x7ff) - 0x400;
+                    else if( m == 1 ) /* dense small (tie-rich near the deadzone) */
+                        d[i] = (rand() & 0xff) - 0x80;
+                    else if( m == 2 ) /* dense full range (escape levels) */
+                        d[i] = (rand() & 0x7fff) - 0x4000;
+                    else if( m == 3 ) /* clustered low-frequency */
+                        d[i] = i < 16 ? (rand() & 0xfff) - 0x800
+                                      : (rand() & 7) ? 0 : (rand() & 0x3f) - 0x20;
+                    else if( m == 4 ) /* residual-like: magnitude decays with frequency */
+                    {
+                        int amp = 4096 >> (((i & 7) + (i >> 3)) >> 1);
+                        d[i] = (rand() % (amp + 1)) * ((rand() & 1) ? 1 : -1);
+                    }
+                    else              /* near-empty */
+                        d[i] = (rand() & 63) ? 0 : (rand() & 0x3f) - 0x20;
+                }
+                if( intra )
+                    d[0] = rand() & 0x7ff; /* intra DC is nonnegative pre-quant */
+            }
+            memcpy( dct2, dct1, sizeof(dctcoef)*64 );
+            memcpy( pair1[0], dct1, sizeof(dctcoef)*64 );
+            memcpy( pair2, pair1, 4*64*sizeof(dctcoef) );
+            memcpy( bench_src, pair1, 2*64*sizeof(dctcoef) );
+            int cat = intra ? CQM_8IY : CQM_8PY;
+            h->param.i_intra_dc_precision = (t >> 8) & 3;
+            memset( lev1, 0xCD, sizeof(dctcoef)*64 );
+            memset( lev2, 0xCD, sizeof(dctcoef)*64 );
+            h->quantf = qf_c;
+            h->zigzagf_progressive = zz_cp; h->zigzagf_interlaced = zz_ci;
+            int nz_c = x264_quant_8x8_trellis_mpeg2( h, dct1, lev1, cat, qp, intra );
+            h->quantf = qf_a;
+            /* half without the small-list DP, so the asm sees short lists too */
+            if( t & 1024 )
+                h->quantf.trellis_dp_small_mpeg2 = NULL;
+            h->zigzagf_progressive = zz_ap; h->zigzagf_interlaced = zz_ai;
+            int nz_a = x264_quant_8x8_trellis_mpeg2( h, dct2, lev2, cat, qp, intra );
+            /* level is written only for a nonzero block; the sentinel checks
+             * that an all-zero one leaves it alone */
+            if( nz_c != nz_a || memcmp( dct1, dct2, sizeof(dctcoef)*64 ) ||
+                memcmp( lev1, lev2, sizeof(dctcoef)*64 ) )
+            {
+                ok = 0;
+                fprintf( stderr, "quant_8x8_trellis_mpeg2(intra=%d qp=%d alt=%d lam2=%d mode=%d): nz c=%d a=%d [FAILED]\n",
+                         intra, qp, h->param.b_alternate_scan, h->mb.i_trellis_lambda2_mpeg2, mode, nz_c, nz_a );
+                for( int i = 0; i < 64; i++ )
+                    if( dct1[i] != dct2[i] )
+                        fprintf( stderr, "  dct[%d]: c=%d a=%d\n", i, dct1[i], dct2[i] );
+                for( int i = 0; i < 64; i++ )
+                    if( lev1[i] != lev2[i] )
+                        fprintf( stderr, "  level[%d]: c=%d a=%d\n", i, lev1[i], lev2[i] );
+                break;
+            }
+            memset( pair1[2], 0xCD, sizeof(dctcoef)*128 );
+            memset( pair2[2], 0xCD, sizeof(dctcoef)*128 );
+            h->quantf = qf_c;
+            h->zigzagf_progressive = zz_cp; h->zigzagf_interlaced = zz_ci;
+            nz_c = x264_quant_8x8_trellis_mpeg2_x2( h, pair1[0], pair1[1], pair1[2], pair1[3], cat, qp, intra );
+            h->quantf = qf_a;
+            h->zigzagf_progressive = zz_ap; h->zigzagf_interlaced = zz_ai;
+            nz_a = x264_quant_8x8_trellis_mpeg2_x2( h, pair2[0], pair2[1], pair2[2], pair2[3], cat, qp, intra );
+            if( nz_c != nz_a || memcmp( pair1, pair2, 4*64*sizeof(dctcoef) ) )
+            {
+                ok = 0;
+                fprintf( stderr, "quant_8x8_trellis_mpeg2_x2(intra=%d qp=%d alt=%d lam2=%d mode=%d,%d): nz c=%d a=%d [FAILED]\n",
+                         intra, qp, h->param.b_alternate_scan, h->mb.i_trellis_lambda2_mpeg2, mode, mode_b, nz_c, nz_a );
+                break;
+            }
+            /* The first 128 cases cover all five input modes, intra and inter,
+             * both scans, every lambda and both intra VLC tables. */
+            if( t < 128 && qf_a.trellis_8x8_mpeg2 != qf_ref.trellis_8x8_mpeg2 )
+                trellis_bench_mpeg2( h, cpu_new, 0, bench_src, pair1, pair2, cat, qp, intra );
+            if( t < 128 && qf_a.trellis_8x8_mpeg2_x2 != qf_ref.trellis_8x8_mpeg2_x2 )
+                trellis_bench_mpeg2( h, cpu_new, 1, bench_src, pair1, pair2, cat, qp, intra );
+        }
+        x264_cqm_delete( h );
+    }
+    report( "trellis quant mpeg2 :" );
+
+    return ret;
+}
+
 static int check_mc_mpeg2( uint32_t cpu_ref, uint32_t cpu_new )
 {
     x264_mc_functions_t mc_c;
@@ -3359,6 +3888,7 @@ static int check_all_funcs( uint32_t cpu_ref, uint32_t cpu_new )
          + check_quant( cpu_ref, cpu_new )
 #if HAVE_MPEG2 && !HIGH_BIT_DEPTH
          + check_quant_mpeg2( cpu_ref, cpu_new )
+         + check_trellis_mpeg2( cpu_ref, cpu_new )
          + check_mc_mpeg2( cpu_ref, cpu_new )
 #endif
          + check_cabac( cpu_ref, cpu_new )

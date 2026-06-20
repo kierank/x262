@@ -125,6 +125,38 @@ void x264_dequant_mpeg2_intra_avx2( dctcoef dct[64], int dequant_mf[64], int pre
 void x264_coeff_clip_mpeg2_sse2( dctcoef dct[64] );
 #define x264_coeff_clip_mpeg2_avx2 x264_template(coeff_clip_mpeg2_avx2)
 void x264_coeff_clip_mpeg2_avx2( dctcoef dct[64] );
+#define x264_trellis_dp_mpeg2_sse42 x264_template(trellis_dp_mpeg2_sse42)
+int x264_trellis_dp_mpeg2_sse42( const x264_trellis_dp_ctx_t *t );
+#define x264_trellis_dp_mpeg2_avx2 x264_template(trellis_dp_mpeg2_avx2)
+int x264_trellis_dp_mpeg2_avx2( const x264_trellis_dp_ctx_t *t );
+#define x264_trellis_rate_build_mpeg2_sse42 x264_template(trellis_rate_build_mpeg2_sse42)
+void x264_trellis_rate_build_mpeg2_sse42( int64_t *dst, const uint16_t *bits, int64_t lambda );
+#define x264_trellis_rate_build_mpeg2_avx2 x264_template(trellis_rate_build_mpeg2_avx2)
+void x264_trellis_rate_build_mpeg2_avx2( int64_t *dst, const uint16_t *bits, int64_t lambda );
+#define x264_trellis_rate_build_mpeg2_avx512 x264_template(trellis_rate_build_mpeg2_avx512)
+void x264_trellis_rate_build_mpeg2_avx512( int64_t *dst, const uint16_t *bits, int64_t lambda );
+#define x264_trellis_setup_mpeg2_sse42 x264_template(trellis_setup_mpeg2_sse42)
+int x264_trellis_setup_mpeg2_sse42( uint16_t *n, int32_t *gain, const dctcoef *dct, const udctcoef *quant_mf,
+        const udctcoef *quant_bias0, const int *dequant_mf, int intra );
+#define x264_trellis_setup_mpeg2_avx2 x264_template(trellis_setup_mpeg2_avx2)
+int x264_trellis_setup_mpeg2_avx2( uint16_t *n, int32_t *gain, const dctcoef *dct, const udctcoef *quant_mf,
+        const udctcoef *quant_bias0, const int *dequant_mf, int intra );
+#define x264_trellis_setup_mpeg2_avx512 x264_template(trellis_setup_mpeg2_avx512)
+int x264_trellis_setup_mpeg2_avx512( uint16_t *n, int32_t *gain, const dctcoef *dct, const udctcoef *quant_mf,
+        const udctcoef *quant_bias0, const int *dequant_mf, int intra );
+#define x264_trellis_dp_mpeg2_avx512 x264_template(trellis_dp_mpeg2_avx512)
+int x264_trellis_dp_mpeg2_avx512( const x264_trellis_dp_ctx_t *t );
+#define x264_trellis_list_mpeg2_avx2 x264_template(trellis_list_mpeg2_avx2)
+int x264_trellis_list_mpeg2_avx2( uint8_t *list, const uint16_t *n, const uint8_t *scan );
+#define x264_trellis_finish_mpeg2_avx2 x264_template(trellis_finish_mpeg2_avx2)
+int x264_trellis_finish_mpeg2_avx2( dctcoef dct[64], dctcoef flat[64], const x264_trellis_fctx_t *f );
+#define x264_trellis_list_mpeg2_avx512icl x264_template(trellis_list_mpeg2_avx512icl)
+int x264_trellis_list_mpeg2_avx512icl( uint8_t *list, const uint16_t *n, const uint8_t *scan );
+#define x264_trellis_8x8_mpeg2_avx512icl x264_template(trellis_8x8_mpeg2_avx512icl)
+int x264_trellis_8x8_mpeg2_avx512icl( dctcoef dct[64], const x264_trellis_qctx_t *q );
+#define x264_trellis_8x8_mpeg2_x2_avx512icl x264_template(trellis_8x8_mpeg2_x2_avx512icl)
+int x264_trellis_8x8_mpeg2_x2_avx512icl( dctcoef *dct0, dctcoef *dct1,
+                                         const x264_trellis_qctx_t *q0, const x264_trellis_qctx_t *q1 );
 #endif
 #define x264_dequant_4x4_flat16_mmx x264_template(dequant_4x4_flat16_mmx)
 void x264_dequant_4x4_flat16_mmx( int16_t dct[16], int dequant_mf[6][16], int i_qp );

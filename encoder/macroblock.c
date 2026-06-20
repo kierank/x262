@@ -787,15 +787,12 @@ static int mb_quant_intra_block_mpeg2( x264_t *h, int idx, int i_qp, dctcoef *dc
         h->quantf.denoise_dct( dct8x8, h->nr_residual_sum[chroma], h->nr_offset[chroma], 64 );
 
     if( h->mb.b_trellis )
-        nz = x264_quant_8x8_trellis_mpeg2( h, dct8x8, CQM_8IY+chroma422, i_qp, 1 );
-    else
-    {
-        nz = h->quantf.quant_8x8( dct8x8, h->quant8_mf_frame[CQM_8IY+chroma422][i_qp],
-                                  h->quant8_bias_frame[CQM_8IY+chroma422][i_qp] );
+        return x264_quant_8x8_trellis_mpeg2( h, dct8x8, h->dct.mpeg2_8x8[idx], CQM_8IY+chroma422, i_qp, 1 );
 
-        if( nz && h->mb.b_dct_decimate && mpeg2_decimate_trailing_ones( dct8x8, 1, h->fenc->b_alternate_scan ) )
-            nz = !!dct8x8[0];
-    }
+    nz = h->quantf.quant_8x8( dct8x8, h->quant8_mf_frame[CQM_8IY+chroma422][i_qp],
+                              h->quant8_bias_frame[CQM_8IY+chroma422][i_qp] );
+    if( nz && h->mb.b_dct_decimate && mpeg2_decimate_trailing_ones( dct8x8, 1, h->fenc->b_alternate_scan ) )
+        nz = !!dct8x8[0];
     /* A small effective matrix (centering scale-down, or a user CQM with small
      * weights at low qscale) can push AC levels past the 12-bit run-level escape
      * range. DC has its own coding path (differential, wider range) so preserve
@@ -879,16 +876,13 @@ static int mb_quant_inter_block_mpeg2( x264_t *h, int idx, int i_qp, dctcoef *dc
     if( h->mb.b_noise_reduction)
         h->quantf.denoise_dct( dct8x8, h->nr_residual_sum[chroma], h->nr_offset[chroma], 64 );
 
-    int nz;
     if( h->mb.b_trellis )
-        nz = x264_quant_8x8_trellis_mpeg2( h, dct8x8, CQM_8PY+chroma422, i_qp, 0 );
-    else
-    {
-        nz = h->quantf.quant_8x8( dct8x8, h->quant8_mf_frame[CQM_8PY+chroma422][i_qp],
-                                          h->quant8_bias_frame[CQM_8PY+chroma422][i_qp] );
-        if( nz && h->mb.b_dct_decimate && mpeg2_decimate_trailing_ones( dct8x8, 0, h->fenc->b_alternate_scan ) )
-            nz = 0;
-    }
+        return x264_quant_8x8_trellis_mpeg2( h, dct8x8, h->dct.mpeg2_8x8[idx], CQM_8PY+chroma422, i_qp, 0 );
+
+    int nz = h->quantf.quant_8x8( dct8x8, h->quant8_mf_frame[CQM_8PY+chroma422][i_qp],
+                                  h->quant8_bias_frame[CQM_8PY+chroma422][i_qp] );
+    if( nz && h->mb.b_dct_decimate && mpeg2_decimate_trailing_ones( dct8x8, 0, h->fenc->b_alternate_scan ) )
+        nz = 0;
     if( nz )
     {
         /* Clamp inter AC+DC levels to the 12-bit escape range (see intra note above). */
@@ -898,6 +892,38 @@ static int mb_quant_inter_block_mpeg2( x264_t *h, int idx, int i_qp, dctcoef *dc
         h->quantf.dequant_mpeg2_inter( dct8x8, h->dequant8_mf_frame[CQM_8PY+chroma422][i_qp] );
     }
     return nz;
+}
+
+/* Phase A for blocks idx..idx+count-1 (count even). With a two-block trellis
+ * function each pair is quantized in one call; denoising only accumulates
+ * statistics, so doing a pair's two blocks before its trellis matches block
+ * order. */
+static ALWAYS_INLINE void mb_quant_blocks_mpeg2( x264_t *h, int idx, int count, int i_qp, dctcoef dct8x8[][64], int *nz, int b_intra )
+{
+    if( !h->mb.b_trellis || !h->quantf.trellis_8x8_mpeg2_x2 )
+    {
+        for( int i = 0; i < count; i++ )
+            nz[i] = b_intra ? mb_quant_intra_block_mpeg2( h, idx+i, i_qp, dct8x8[i] )
+                            : mb_quant_inter_block_mpeg2( h, idx+i, i_qp, dct8x8[i] );
+        return;
+    }
+    for( int i = 0; i < count; i += 2 )
+    {
+        /* The inter path passes all of luma and chroma in one call. A pair
+         * never straddles them: luma is blocks 0-3. */
+        int chroma = idx+i > 3;
+        int cat = (b_intra ? CQM_8IY : CQM_8PY) + (CHROMA_FORMAT == CHROMA_422 && chroma ? 2 : 0);
+        for( int b = 0; b < 2; b++ )
+        {
+            h->nr_count[chroma] += h->mb.b_noise_reduction;
+            if( h->mb.b_noise_reduction )
+                h->quantf.denoise_dct( dct8x8[i+b], h->nr_residual_sum[chroma], h->nr_offset[chroma], 64 );
+        }
+        int nz2 = x264_quant_8x8_trellis_mpeg2_x2( h, dct8x8[i], dct8x8[i+1], h->dct.mpeg2_8x8[idx+i],
+                                                   h->dct.mpeg2_8x8[idx+i+1], cat, i_qp, b_intra );
+        nz[i] = nz2 & 1;
+        nz[i+1] = nz2 >> 1;
+    }
 }
 
 /* Phase C: inter blocks carry no DC-prediction state, only cbp. */
@@ -1020,15 +1046,13 @@ static ALWAYS_INLINE void macroblock_encode_internal( x264_t *h, int plane_count
             for( int i = 0; i < 4; i++ )
                 h->predict_8x8_mpeg2( &h->mb.pic.p_fdec[0][8 * (i&1) + 8 * (i>>1) * FDEC_STRIDE], 0 );
             mb_fdct_luma_mpeg2( h, dct8x8 );
-            for( int i = 0; i < 4; i++ )
-                nz8[i] = mb_quant_intra_block_mpeg2( h, i, i_qp, dct8x8[i] );
+            mb_quant_blocks_mpeg2( h, 0, 4, i_qp, dct8x8, nz8, 1 );
             /* chroma */
             int blockcount = CHROMA_FORMAT == CHROMA_422 ? 4 : 2;
             for( int i = 0; i < blockcount; i++ )
                 h->predict_8x8_mpeg2( &h->mb.pic.p_fdec[1 + (i&1)][8 * (i>>1) * FDEC_STRIDE], 0 );
             mb_fdct_chroma_mpeg2( h, dct8x8+4 );
-            for( int i = 0; i < blockcount; i++ )
-                nz8[4+i] = mb_quant_intra_block_mpeg2( h, i+4, i_qp, dct8x8[4+i] );
+            mb_quant_blocks_mpeg2( h, 4, blockcount, i_qp, dct8x8+4, nz8+4, 1 );
             mb_idct_add_mpeg2( h, dct8x8, nz8, df8, 4+blockcount );
             for( int idx = 0; idx < 4+blockcount; idx++ )
                 mb_finish_intra_block_mpeg2( h, idx, nz8[idx], df8[idx] );
@@ -1115,8 +1139,7 @@ static ALWAYS_INLINE void macroblock_encode_internal( x264_t *h, int plane_count
             h->mb.i_cbp_chroma422 = 0;
             mb_fdct_luma_mpeg2( h, dct8x8 );
             mb_fdct_chroma_mpeg2( h, dct8x8+4 );
-            for( int i = 0; i < blockcount; i++ )
-                nz8[i] = mb_quant_inter_block_mpeg2( h, i, i_qp, dct8x8[i] );
+            mb_quant_blocks_mpeg2( h, 0, blockcount, i_qp, dct8x8, nz8, 0 );
             mb_idct_add_mpeg2( h, dct8x8, nz8, df8, blockcount );
             for( int i = 0; i < blockcount; i++ )
                 mb_finish_inter_block_mpeg2( h, i, df8[i] );

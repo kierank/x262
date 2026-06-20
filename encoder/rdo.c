@@ -415,6 +415,16 @@ static uint64_t rd_cost_chroma( x264_t *h, int i_lambda2, int i_mode, int b_dct 
 #define CABAC_SIZE_BITS 8
 #define LAMBDA_BITS 4
 
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+/* MPEG-2 run-level VLC bit cost (size incl. sign) per [intra_tab][level][run],
+ * escape (24) included for out-of-table (level,run). Filled by x264_rdo_init;
+ * the trellis multiplies a present-level row by lambda to build its rate table. */
+uint16_t x264_mpeg2_coef_bits_tab[2][41][32];
+/* The same sizes for the whole-block trellis asm: runs 32..63 (beyond the
+ * VLC run range) are escape too, so any run 0..63 indexes a row directly. */
+ALIGNED_64( uint8_t x264_mpeg2_coef_bits8_tab[2][41][64] );
+#endif
+
 /* precalculate the cost of coding various combinations of bits in a single context */
 void x264_rdo_init( void )
 {
@@ -447,6 +457,20 @@ void x264_rdo_init( void )
         cabac_size_5ones[i_ctx] = f8_bits;
         cabac_transition_5ones[i_ctx] = ctx;
     }
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+    for( int t = 0; t < 2; t++ )
+        for( int L = 1; L <= 40; L++ )
+            for( int run = 0; run < 32; run++ )
+                x264_mpeg2_coef_bits_tab[t][L][run] = dct_vlcs[t][L][run].i_size;
+    /* L=0: trellis should treat level-0 coeffs as always escape */
+    for( int t = 0; t < 2; t++ )
+        for( int run = 0; run < 32; run++ )
+            x264_mpeg2_coef_bits_tab[t][0][run] = 24;
+    for( int t = 0; t < 2; t++ )
+        for( int L = 0; L <= 40; L++ )
+            for( int run = 0; run < 64; run++ )
+                x264_mpeg2_coef_bits8_tab[t][L][run] = run < 32 ? x264_mpeg2_coef_bits_tab[t][L][run] : 24;
+#endif
 }
 
 typedef struct
@@ -1222,6 +1246,8 @@ int x264_quant_8x8_trellis( x264_t *h, dctcoef *dct, int i_quant_cat,
 #define DIST_SHIFT 8 // distortion scaled into the (bits*lambda)>>8 RD domain
 #define FDCT_SCALE 3 // sub8x8_dct_mpeg2 output is 2^3 larger than IDCT space
 #define TRELLIS_LAMBDA_MPEG2 128 // lambda2 multiplier, tuned by CQP XPSNR sweep
+/* quadratic in the list; 24 measured best on an i3-12100 and Zen 4 --asm avx2 */
+#define TRELLIS_DP_SMALL_MAX 24
 /* Exact reconstruction of one quantized level for the MPEG-2 dequant, matching
  * dequant_mpeg2_inter / dequant_mpeg2_intra in common/quant.c (without the
  * block-wide mismatch-control XOR, which is independent of the trellis choice). */
@@ -1256,249 +1282,350 @@ static ALWAYS_INLINE int mpeg2_dequant_one( int level, int dequant_mf, int intra
  * Distortion is transform-domain (the MPEG-2 8x8 DCT is orthonormal, so DCT-domain
  * SSD equals pixel SSD up to a uniform scale absorbed into lambda). See the score-
  * domain comment below for the exact scaling. */
-int x264_quant_8x8_trellis_mpeg2( x264_t *h, dctcoef *dct, int i_quant_cat, int i_qp, int b_intra )
+/* Levels of the kept positions into level (scan order) and the dequantized
+ * block into dct; returns nonzero iff any level, the intra DC included, is. */
+static ALWAYS_INLINE int trellis_finish_c( x264_t *h, dctcoef *dct, dctcoef *level, const uint16_t *n,
+                                           uint64_t kept, uint64_t nm1, const int *dequant_mf,
+                                           int b_intra, int dc )
 {
-    udctcoef *quant_mf = h->quant8_mf_frame[i_quant_cat][i_qp];
-    udctcoef *quant_bias0 = h->quant8_bias0_frame[i_quant_cat][i_qp];
-    int *dequant_mf = h->dequant8_mf_frame[i_quant_cat][i_qp];
+    if( !kept && !(b_intra && dc) )
+    {
+        h->mc.memzero_aligned( dct, 64 * sizeof(dctcoef) );
+        return 0;
+    }
+    ALIGNED_ARRAY_64( dctcoef, flat,[64] );
+    x264_trellis_fctx_t f = { n, kept, nm1, dequant_mf, b_intra, dc, 3 - h->param.i_intra_dc_precision };
+    if( !h->quantf.trellis_finish_mpeg2( dct, flat, &f ) )
+        return 0;
+    /* Select the scan by the per-picture flag, not h->zigzagf: sliced-thread
+     * contexts never see a per-frame h->zigzagf swap. */
+    const x264_zigzag_function_t *zf = h->fenc->b_alternate_scan ? &h->zigzagf_interlaced : &h->zigzagf_progressive;
+    zf->scan_8x8( level, flat );
+    return 1;
+}
+
+/* The C trellis: x264_quant_8x8_trellis_mpeg2 minus the per-block parameters.
+ * Returns nonzero iff any level, the intra DC included, is nonzero. */
+static ALWAYS_INLINE int trellis_8x8_mpeg2_c( x264_t *h, dctcoef *dct, dctcoef *level, const udctcoef *quant_mf,
+                                const udctcoef *quant_bias0, const int *dequant_mf,
+                                const uint8_t *scan, int intra_tab, int64_t lambda,
+                                int b_intra, int dc )
+{
     const int inter = !b_intra;
-    const int intra_tab = b_intra ? h->fenc->b_alt_intra_vlc : 0;
-    /* Score domain: distortion is (c - r<<FDCT_SCALE)^2 << DIST_SHIFT, where the
-     * <<FDCT_SCALE lifts the dequantized reconstruction into the forward-DCT
-     * scale of c (the MPEG-2 forward DCT outputs 2^FDCT_SCALE larger than IDCT
-     * space). Rate is bits*lambda. The trellis lambda is the MPEG-2 mode-decision
-     * lambda2 times a tuned multiplier chosen by CQP XPSNR sweep (optimum ~128:
-     * 64x for the 2*FDCT_SCALE distortion inflation plus ~2x the trellis
-     * preference; BD-rate -2.6% vs deadzone on foreman, larger on HD/4:2:2). */
-    int64_t lambda = (int64_t)h->mb.i_trellis_lambda2_mpeg2 * TRELLIS_LAMBDA_MPEG2;
-    /* At the minimum quantiser_scale, drop the rate term so the trellis keeps every
-     * coefficient: a request for the lowest quant means near-lossless, not bit-saving. */
-    if( i_qp == 1 )
-        lambda = 0;
-    const uint8_t *scan = h->fenc->b_alternate_scan ? x264_zigzag_field_mpeg2_to_flat
-                                                    : x264_zigzag_frame_to_flat;
     const int first = inter ? 0 : 1; // intra DC (scan pos 0) is coded separately
 
-    /* Intra DC is not run-level coded (it is a DC-size + differential): quantize
-     * it exactly as quant_8x8 would (deadzone bias) and leave it out of the DP.
-     * dct[0] is the DC for both frame and field scans (scan[0]==0). */
-    if( b_intra )
-    {
-        udctcoef *quant_bias = h->quant8_bias_frame[i_quant_cat][i_qp];
-        int c = dct[0];
-        if( c > 0 )
-            dct[0] = ((uint32_t)quant_bias[0] + (uint32_t)c) * quant_mf[0] >> 16;
-        else
-            dct[0] = -(int32_t)(((uint32_t)quant_bias[0] + (uint32_t)(-c)) * quant_mf[0] >> 16);
-    }
-
     /* Round-to-nearest quantize each coefficient and precompute the per-position
-     * candidate distortions (independent of the DP path). n[] is the candidate
-     * centre magnitude, sgn[] the sign, orig[] the forward-DCT coefficient.
+     * candidate gains (independent of the DP path). n[] is the candidate centre
+     * magnitude; the sign comes from dct[] itself at writeback.
      *
      * Distortion is scaled by 2^DIST_SHIFT to match the MPEG-2 mode-decision RD
      * domain, where rate enters as (bits*lambda2)>>8 (rdo.c rd_cost_mb); scaling
      * distortion up rather than rate down keeps the integer comparison exact. The
      * MPEG-2 forward DCT outputs 2^FDCT_SCALE larger than dequant/IDCT space, so
      * the reconstruction r is lifted by FDCT_SCALE before differencing against c. */
-    int n[64], sgn[64];
-    int64_t dist_zero[64], dist_n[64], dist_nm1[64];
-    int any = 0;
-    for( int s = first; s < 64; s++ )
+    /* Per-position quant + candidate distortions, indexed by FLAT (raster)
+     * position f so the loop is contiguous (no scan[] gather) and vectorizable;
+     * the DP below reads them via f = scan[s]. */
+    ALIGNED_ARRAY_64( uint16_t, n,[64] );
+    ALIGNED_ARRAY_64( int32_t, gain,[2*64] ); // [cand][f]: cand 0 is n, cand 1 is n-1
+    /* The setup function quantizes first and returns 0 when every position
+     * quantizes to zero (the common case for inter at mid/high QP), skipping
+     * the gain build entirely; gain[] is then undefined.
+     * For intra the OR leaves out the DC, so an intra block with no AC
+     * candidates takes this exit too. */
+    /* The DC goes in at trellis_finish_mpeg2: a 16-bit store to dct[0] next to
+     * the asm's block loads would fail store forwarding. */
+    if( !h->quantf.trellis_setup_mpeg2( n, gain, dct, quant_mf, quant_bias0, dequant_mf, b_intra ) )
+        return trellis_finish_c( h, dct, level, n, 0, 0, dequant_mf, b_intra, dc );
+    /* Scan-order list of kept-candidate positions (n[scan[s]] != 0). A
+     * coefficient that quantizes to 0 (both candidates < 1) can never be a kept
+     * state (it contributes only run length, which the DP derives from scan-
+     * position gaps), so zero positions are skipped entirely: the DP, the far
+     * roll and the terminal scan all walk this list. Blocks are mostly sparse
+     * (about half all-zero at QP12 and ~90% with <= 2 candidates at QP27).
+     * trellis_list_mpeg2 walks all 64 scan positions; for intra, scan position
+     * 0 is the DC (coded separately, n[0] holds a meaningless re-quantization
+     * of the already-quantized DC), so a leading 0 entry is trimmed off. */
+    uint8_t list_buf[64];
+    const uint8_t *list = list_buf;
+    int cnt = h->quantf.trellis_list_mpeg2( list_buf, n, scan );
+    if( first && list[0] == 0 )
     {
-        int f = scan[s];
-        int c = dct[f];
-        int abs_c = abs(c);
-        int q = ( quant_bias0[f] + (uint32_t)abs_c ) * quant_mf[f] >> 16;
-        n[s] = q;
-        sgn[s] = c < 0 ? -1 : 1;
-        any |= q;
-
-        dist_zero[s] = ((int64_t)abs_c * abs_c) << DIST_SHIFT;
-        int rn = mpeg2_dequant_one( q, dequant_mf[f], b_intra ) << FDCT_SCALE;
-        dist_n[s] = ((int64_t)(abs_c - rn) * (abs_c - rn)) << DIST_SHIFT;
-        if( q >= 2 )
-        {
-            int rm = mpeg2_dequant_one( q-1, dequant_mf[f], b_intra ) << FDCT_SCALE;
-            dist_nm1[s] = ((int64_t)(abs_c - rm) * (abs_c - rm)) << DIST_SHIFT;
-        }
-        else
-            dist_nm1[s] = dist_zero[s]; // n-1 == 0 collapses to the drop candidate
-    }
-    if( !any )
-    {
-        for( int s = first; s < 64; s++ )
-            dct[scan[s]] = 0;
-        return b_intra && dct[0]; // intra: DC may still be non-zero
+        list++;
+        cnt--;
     }
 
-    /* DP. State = scan position of the last kept (non-zero) coefficient.
-     *
-     * Every position contributes a distortion regardless of keep/drop, so the
-     * total drop distortion of a block is a constant minus the per-kept savings.
-     * Minimizing total RD cost is therefore equivalent to minimizing, over the
-     * kept set, the sum of each kept coefficient's "gain":
-     *     gain = (dist_chosen - dist_zero) + rate*lambda      (dist_chosen <= dist_zero)
-     * plus EOB. Folding dist_zero into the gain makes drop distortion cancel
-     * entirely, so the DP needs no per-step running-constant pass over states.
-     * cost[p] holds the minimum gain-sum of a path whose last kept coef is at p.
-     *
-     * The predecessor scan is bounded by the VLC run cap (MAX_VLC_RUN=31): for a
-     * run longer than the cap the (run,level) is escape-coded at a constant 24
-     * bits, so all far predecessors share the same rate and the best is simply the
-     * minimum cost[p] in that region — tracked as a running minimum rather than
-     * rescanned. Only the near window (run <= cap) is scanned explicitly, making
-     * the DP O(positions * cap). */
     const int NONE = first - 1;
     const int MAX_VLC_RUN = 31;
     const int64_t INF = (int64_t)1 << 62;
-    int64_t cost[64];
-    int back[64]; // for state p, the previous kept scan pos
-    int lev[64];  // for state p, the chosen level magnitude at p
-    for( int p = first; p < 64; p++ )
-        cost[p] = INF;
-    int64_t min_far = INF;   // min cost[p] over far predecessors (run > cap)
-    int min_far_p = NONE;    // position owning min_far (for back-pointer recovery)
-    int far_idx = first;     // next position to roll into the far region
-
-    /* Per-block run-rate table in lambda units: rate_lam[L][run] =
-     * mpeg2_coef_bits(L, run)*lambda for the non-escape range (L in 1..40,
-     * run in 0..cap). L>40 is escape, a constant; dct_vlcs already holds the
-     * escape size for a (level, run) with no code of its own. Building it once moves the VLC lookup and the *lambda multiply
-     * out of the inner DP loops, which then index a flat array. The b_first
-     * inter-DC-1 special case (run 0, L 1) is handled at the NONE edge only. */
     const int64_t esc_lam = (int64_t)(6+6+12) * lambda;
-    int64_t rate_lam_buf[41][MAX_VLC_RUN+1];
-    int64_t (*rate_lam)[MAX_VLC_RUN+1] = rate_lam_buf;
-    int max_lev = 0;
-    uint8_t present[41] = {0};
-    for( int s = first; s < 64; s++ )
-    {
-        int L = n[s]; // candidates are L and L-1
-        if( L > max_lev ) max_lev = L;
-        if( L <= 40 ) present[L] = 1;
-        if( L >= 2 && L-1 <= 40 ) present[L-1] = 1;
-    }
-    if( max_lev > 40 ) max_lev = 40;
-    /* build only the rows for levels that actually occur as candidates */
-    for( int L = 1; L <= max_lev; L++ )
-    {
-        if( !present[L] )
-            continue;
-        const vlc_large_t *vrow = dct_vlcs[intra_tab][L];
-        int64_t *rrow = rate_lam[L];
-        for( int run = 0; run <= MAX_VLC_RUN; run++ )
-            rrow[run] = (int64_t)vrow[run].i_size * lambda;
-    }
 
-    for( int s = first; s < 64; s++ )
+    /* One- and two-candidate blocks: the DP degenerates to a handful of path
+     * evaluations, skipping the rate-table build and the DP entirely
+     * (together these are the majority of nonzero blocks at mid/high QP).
+     * Merge ordering mirrors the DP exactly (per state, cand 0's NONE edge,
+     * then its predecessor edge, then cand 1's, all strict-<; terminal ties
+     * drop), so the output is bit-identical. */
+    if( cnt <= 2 )
     {
-        /* roll predecessors that have crossed the run cap into the far set:
-         * position p is far from s when s-p-1 > cap, i.e. p < s-1-cap. */
-        for( ; far_idx < s - 1 - MAX_VLC_RUN; far_idx++ )
-            if( cost[far_idx] < min_far ) { min_far = cost[far_idx]; min_far_p = far_idx; }
-
-        /* a coefficient that quantizes to 0 (both candidates < 1) can never be a
-         * kept state; skip it. Common for high-frequency positions. */
-        if( !n[s] )
-        {
-            cost[s] = INF;
-            back[s] = NONE;
-            lev[s] = 0;
-            continue;
-        }
-
-        int64_t best_keep = INF;
-        int best_prev = NONE, best_cand = 0;
-        int p_lo = X264_MAX( first, s - 1 - MAX_VLC_RUN );
+        int s1 = list[0], f1 = scan[s1];
+        /* state s1: NONE edge only (no predecessors exist) */
+        int64_t cost1 = INF;
+        int lev1 = 0;
+        int run1 = s1 - first;
         for( int cand = 0; cand < 2; cand++ )
         {
-            int L = cand == 0 ? n[s] : n[s]-1;
+            int L = cand == 0 ? n[f1] : n[f1]-1;
             if( L < 1 )
                 continue;
-            int64_t gain = (cand == 0 ? dist_n[s] : dist_nm1[s]) - dist_zero[s];
-            const int64_t *rl = L <= max_lev ? rate_lam[L] : NULL; // NULL => all escape
-            /* from NONE (run = zeros since block start) */
-            {
-                int bits = mpeg2_coef_bits( L, s - first, intra_tab, inter, 1 );
-                int64_t sc = gain + bits * lambda;
-                int better = sc < best_keep;
-                best_keep = better ? sc : best_keep;
-                best_prev = better ? NONE : best_prev;
-                best_cand = better ? cand : best_cand;
-            }
-            /* near predecessors: sc[p] = cost[p] + gain + rate(s-p-1). rate is a
-             * flat table load (rate_lam, lambda already folded in); no VLC lookup
-             * or multiply in the hot loop, and the min/argmin is branchless (cmov)
-             * since the running-min update mispredicts badly on real coefficients. */
-            int64_t g = gain;
-            if( rl )
-                for( int p = p_lo; p < s; p++ )
-                {
-                    int64_t sc = cost[p] + g + rl[s-p-1];
-                    int better = sc < best_keep;
-                    best_keep = better ? sc : best_keep;
-                    best_prev = better ? p : best_prev;
-                    best_cand = better ? cand : best_cand;
-                }
+            int64_t g = (int64_t)gain[cand*64+f1] << 8;
+            int64_t rate;
+            if( inter && run1 == 0 && L == 1 )
+                rate = (int64_t)(1 + 1) * lambda;   // table B.14 special case + sign
+            else if( L <= 40 && run1 <= MAX_VLC_RUN )
+                rate = (int64_t)x264_mpeg2_coef_bits_tab[intra_tab][L][run1] * lambda;
             else
-                for( int p = p_lo; p < s; p++ )
-                {
-                    int64_t sc = cost[p] + g + esc_lam;
-                    int better = sc < best_keep;
-                    best_keep = better ? sc : best_keep;
-                    best_prev = better ? p : best_prev;
-                    best_cand = better ? cand : best_cand;
-                }
-            /* far predecessors: run > cap, escape-coded at constant bits */
-            if( min_far < INF )
+                rate = esc_lam;
+            int64_t sc = g + rate;
+            if( sc < cost1 )
             {
-                int64_t sc = min_far + gain + esc_lam;
-                int better = sc < best_keep;
-                best_keep = better ? sc : best_keep;
-                best_prev = better ? min_far_p : best_prev;
-                best_cand = better ? cand : best_cand;
+                cost1 = sc;
+                lev1 = L;
             }
         }
-
-        cost[s] = best_keep;
-        back[s] = best_prev;
-        lev[s] = best_cand == 0 ? n[s] : n[s]-1;
-    }
-
-    /* terminal: choose the surviving path. cost[] is the gain-sum (drop
-     * distortion folded out), so the all-drop path has gain 0. EOB is paid only
-     * when >=1 coef is kept (inter); for intra the block is always coded (DC),
-     * so EOB is a constant and omitted. */
-    int64_t best = 0; // all coefficients dropped (gain 0)
-    int best_last = NONE;
-    for( int p = first; p < 64; p++ )
-    {
-        if( cost[p] >= INF )
-            continue;
-        int64_t sc = cost[p] + (inter ? 2 * lambda : 0); // EOB = 2 bits
-        if( sc < best )
+        int64_t eob = inter ? 2 * lambda : 0; // EOB = 2 bits; intra pays it always
+        uint64_t bit1 = 1ULL << f1, nm1_1 = lev1 != n[f1] ? bit1 : 0;
+        if( cnt == 1 )
         {
-            best = sc;
-            best_last = p;
+            int keep = cost1 + eob < 0; // vs the all-drop path; ties drop
+            return trellis_finish_c( h, dct, level, n, keep ? bit1 : 0, keep ? nm1_1 : 0,
+                                     dequant_mf, b_intra, dc );
         }
+        /* state s2: NONE edge vs predecessor s1 (near-window when the run fits
+         * the VLC cap, otherwise the far/escape edge: one exclusive term with
+         * the same strict-< merge position either way). run2 = s2-first >= 1,
+         * so the inter first-coefficient special case cannot apply here. */
+        int s2 = list[1], f2 = scan[s2];
+        int run2 = s2 - first;
+        int run12 = s2 - 1 - s1;
+        int64_t cost2 = INF;
+        int lev2 = 0, back2 = NONE;
+        for( int cand = 0; cand < 2; cand++ )
+        {
+            int L = cand == 0 ? n[f2] : n[f2]-1;
+            if( L < 1 )
+                continue;
+            int64_t g = (int64_t)gain[cand*64+f2] << 8;
+            int64_t rate = L <= 40 && run2 <= MAX_VLC_RUN
+                         ? (int64_t)x264_mpeg2_coef_bits_tab[intra_tab][L][run2] * lambda
+                         : esc_lam;
+            int64_t sc = g + rate;
+            if( sc < cost2 )
+            {
+                cost2 = sc;
+                lev2 = L;
+                back2 = NONE;
+            }
+            rate = L <= 40 && run12 <= MAX_VLC_RUN
+                 ? (int64_t)x264_mpeg2_coef_bits_tab[intra_tab][L][run12] * lambda
+                 : esc_lam;
+            sc = cost1 + g + rate;
+            if( sc < cost2 )
+            {
+                cost2 = sc;
+                lev2 = L;
+                back2 = s1;
+            }
+        }
+        /* terminal: all-drop (0) vs s1 vs s2, ascending, strict < */
+        int64_t best = 0;
+        int best_last = NONE;
+        if( cost1 + eob < best )
+        {
+            best = cost1 + eob;
+            best_last = s1;
+        }
+        if( cost2 + eob < best )
+            best_last = s2;
+        uint64_t bit2 = 1ULL << f2, nm1_2 = lev2 != n[f2] ? bit2 : 0;
+        uint64_t kept = 0, nm1 = 0;
+        if( best_last == s2 )
+        {
+            kept = bit2;
+            nm1 = nm1_2;
+            if( back2 == s1 )
+            {
+                kept |= bit1;
+                nm1 |= nm1_1;
+            }
+        }
+        else if( best_last == s1 )
+        {
+            kept = bit1;
+            nm1 = nm1_1;
+        }
+        return trellis_finish_c( h, dct, level, n, kept, nm1, dequant_mf, b_intra, dc );
     }
 
-    /* write the chosen levels back into dct in raster order */
-    for( int s = first; s < 64; s++ )
-        dct[scan[s]] = 0;
-    int p = best_last;
-    int nz = 0;
-    while( p != NONE )
+    /* The DP itself (state = scan position of the last kept coefficient, gain
+     * sums, run-cap-bounded predecessor scan) lives in the trellis_dp_mpeg2
+     * function; see common/quant.c for the algorithm commentary. Here we build
+     * its inputs: the per-block run-rate table in lambda units, rate_lam[L][run]
+     * = mpeg2_coef_bits(L, run)*lambda for the non-escape range (L in 1..40,
+     * run in 0..cap). Out-of-range (L>40 or run>largest_run[L]) is escape, a
+     * constant. Building it once moves the VLC lookup and the *lambda multiply
+     * out of the inner DP loops, which then index a flat array. The b_first
+     * inter-DC-1 special case (run 0, L 1) is handled at the NONE edge only. */
+    int back[64]; // for state p, the previous kept scan pos
+    int lev[64];  // for state p, the chosen level magnitude at p
+    int64_t esc_row[MAX_VLC_RUN+1]; // all-escape rate row (only built when a level > 40 occurs)
+    ALIGNED_ARRAY_64( int64_t, rate_lam_buf,[41],[MAX_VLC_RUN+1] ); // 64B for aligned SIMD store
+    int64_t (*rate_lam)[MAX_VLC_RUN+1] = rate_lam_buf;
+    const int small = cnt <= TRELLIS_DP_SMALL_MAX && h->quantf.trellis_dp_small_mpeg2;
+    const int64_t lam_dp = small ? lambda << 8 : lambda;
+    const int64_t esc_dp = small ? esc_lam << 8 : esc_lam;
+    int max_lev = 0;
+    uint64_t present = 0; // bit L: candidate level L
+    for( int li = 0; li < cnt; li++ )   // candidate levels over the kept list
     {
-        dct[scan[p]] = sgn[p] * lev[p];
-        nz = 1;
-        p = back[p];
+        int L = n[scan[list[li]]]; // candidates are L and L-1
+        if( L > max_lev ) max_lev = L;
+        present |= 3ULL << (X264_MIN( L, 42 ) - 1);
     }
-    /* match quant_8x8's contract: nz reflects any non-zero coef, DC included */
-    return nz || (b_intra && dct[0]);
+    present &= ((2ULL << 40) - 1) & ~1ULL; // levels 1..40
+    if( max_lev > 40 )
+    {
+        max_lev = 40;
+        for( int run = 0; run <= MAX_VLC_RUN; run++ )
+            esc_row[run] = esc_dp;
+    }
+    /* build only the rows for levels that actually occur as candidates:
+     * rate_lam[L][run] = x264_mpeg2_coef_bits_tab[intra_tab][L][run] * lambda
+     * (escape already included in the bit-cost table). */
+    for( ; present; present &= present - 1 )
+    {
+        int L = x264_ctz64( present );
+        h->quantf.trellis_rate_build_mpeg2( rate_lam[L], x264_mpeg2_coef_bits_tab[intra_tab][L], lam_dp );
+    }
+
+    x264_trellis_dp_ctx_t dpctx;
+    dpctx.n = n;
+    dpctx.gain = gain;
+    dpctx.scan = scan;
+    dpctx.list = list;
+    dpctx.cnt = cnt;
+    dpctx.first = first;
+    dpctx.inter = inter;
+    dpctx.lambda = lam_dp;
+    dpctx.esc_lam = esc_dp;
+    dpctx.rate_lam = (const int64_t (*)[32])rate_lam;
+    dpctx.max_lev = max_lev;
+    dpctx.esc_row = esc_row;
+    dpctx.back = back;
+    dpctx.lev = lev;
+    int best_last = small ? h->quantf.trellis_dp_small_mpeg2( &dpctx )
+                          : h->quantf.trellis_dp_mpeg2( &dpctx );
+
+    uint64_t kept = 0, nm1 = 0;
+    for( int p = best_last; p != NONE; p = back[p] )
+    {
+        int f = scan[p];
+        kept |= 1ULL << f;
+        nm1 |= (uint64_t)(lev[p] != n[f]) << f;
+    }
+    return trellis_finish_c( h, dct, level, n, kept, nm1, dequant_mf, b_intra, dc );
+}
+
+/* Score domain: distortion is (c - r<<FDCT_SCALE)^2 << DIST_SHIFT, where the
+ * <<FDCT_SCALE lifts the dequantized reconstruction into the forward-DCT
+ * scale of c (the MPEG-2 forward DCT outputs 2^FDCT_SCALE larger than IDCT
+ * space). Rate is bits*lambda. The trellis lambda is the MPEG-2 mode-decision
+ * lambda2 times a tuned multiplier chosen by CQP XPSNR sweep (optimum ~128:
+ * 64x for the 2*FDCT_SCALE distortion inflation plus ~2x the trellis
+ * preference; BD-rate -2.6% vs deadzone on foreman, larger on HD/4:2:2). */
+static ALWAYS_INLINE int64_t trellis_lambda_mpeg2( x264_t *h, int i_qp )
+{
+    /* At the minimum quantiser_scale, drop the rate term so the trellis keeps every
+     * coefficient: a request for the lowest quant means near-lossless, not bit-saving. */
+    if( i_qp == 1 )
+        return 0;
+    return (int64_t)h->mb.i_trellis_lambda2_mpeg2 * TRELLIS_LAMBDA_MPEG2;
+}
+
+/* Intra DC is not run-level coded (it is a DC-size + differential): quantize
+ * it exactly as quant_8x8 would (deadzone bias) and leave it out of the DP.
+ * dct[0] is the DC for both frame and field scans (scan[0]==0). */
+static ALWAYS_INLINE int trellis_dc_mpeg2( x264_t *h, dctcoef *dct, int i_quant_cat, int i_qp, int b_intra )
+{
+    if( !b_intra )
+        return 0;
+    udctcoef *quant_mf = h->quant8_mf_frame[i_quant_cat][i_qp];
+    udctcoef *quant_bias = h->quant8_bias_frame[i_quant_cat][i_qp];
+    int c = dct[0];
+    if( c > 0 )
+        return ((uint32_t)quant_bias[0] + (uint32_t)c) * quant_mf[0] >> 16;
+    return -(int32_t)(((uint32_t)quant_bias[0] + (uint32_t)(-c)) * quant_mf[0] >> 16);
+}
+
+/* The asm context minus the per-block dc and level. */
+static ALWAYS_INLINE void trellis_qctx_mpeg2( x264_t *h, x264_trellis_qctx_t *q, int i_quant_cat, int i_qp, int b_intra )
+{
+    q->quant_mf = h->quant8_mf_frame[i_quant_cat][i_qp];
+    q->quant_bias0 = h->quant8_bias0_frame[i_quant_cat][i_qp];
+    q->dequant_mf = h->dequant8_mf_frame[i_quant_cat][i_qp];
+    q->scan = h->fenc->b_alternate_scan ? x264_zigzag_field_mpeg2_to_flat : x264_zigzag_frame_to_flat;
+    q->bits = (const uint8_t (*)[64])x264_mpeg2_coef_bits8_tab[b_intra ? h->fenc->b_alt_intra_vlc : 0];
+    q->lambda = trellis_lambda_mpeg2( h, i_qp );
+    q->intra = b_intra;
+    q->dc_shift = 3 - h->param.i_intra_dc_precision;
+}
+
+int x264_quant_8x8_trellis_mpeg2( x264_t *h, dctcoef *dct, dctcoef *level, int i_quant_cat, int i_qp, int b_intra )
+{
+    int dc = trellis_dc_mpeg2( h, dct, i_quant_cat, i_qp, b_intra );
+
+    /* The asm stores the DC itself: a 16-bit store to dct[0] just before it
+     * loads the block would fail store forwarding. */
+    if( h->quantf.trellis_8x8_mpeg2 )
+    {
+        x264_trellis_qctx_t q;
+        trellis_qctx_mpeg2( h, &q, i_quant_cat, i_qp, b_intra );
+        q.dc = dc;
+        q.level = level;
+        return h->quantf.trellis_8x8_mpeg2( dct, &q );
+    }
+
+    udctcoef *quant_mf = h->quant8_mf_frame[i_quant_cat][i_qp];
+    udctcoef *quant_bias0 = h->quant8_bias0_frame[i_quant_cat][i_qp];
+    int *dequant_mf = h->dequant8_mf_frame[i_quant_cat][i_qp];
+    const int intra_tab = b_intra ? h->fenc->b_alt_intra_vlc : 0;
+    int64_t lambda = trellis_lambda_mpeg2( h, i_qp );
+    const uint8_t *scan = h->fenc->b_alternate_scan ? x264_zigzag_field_mpeg2_to_flat
+                                                    : x264_zigzag_frame_to_flat;
+    return trellis_8x8_mpeg2_c( h, dct, level, quant_mf, quant_bias0, dequant_mf, scan,
+                                intra_tab, lambda, b_intra, dc );
+}
+
+/* Two blocks of one MB and quant category. Returns nz0 | nz1<<1. */
+int x264_quant_8x8_trellis_mpeg2_x2( x264_t *h, dctcoef *dct0, dctcoef *dct1, dctcoef *level0, dctcoef *level1,
+                                     int i_quant_cat, int i_qp, int b_intra )
+{
+    if( !h->quantf.trellis_8x8_mpeg2_x2 )
+    {
+        int nz = x264_quant_8x8_trellis_mpeg2( h, dct0, level0, i_quant_cat, i_qp, b_intra );
+        return nz | x264_quant_8x8_trellis_mpeg2( h, dct1, level1, i_quant_cat, i_qp, b_intra ) << 1;
+    }
+    x264_trellis_qctx_t q[2];
+    trellis_qctx_mpeg2( h, &q[0], i_quant_cat, i_qp, b_intra );
+    q[1] = q[0];
+    q[0].dc = trellis_dc_mpeg2( h, dct0, i_quant_cat, i_qp, b_intra );
+    q[1].dc = trellis_dc_mpeg2( h, dct1, i_quant_cat, i_qp, b_intra );
+    q[0].level = level0;
+    q[1].level = level1;
+    return h->quantf.trellis_8x8_mpeg2_x2( dct0, dct1, &q[0], &q[1] );
 }
 #undef DIST_SHIFT
 #undef FDCT_SCALE
 #undef TRELLIS_LAMBDA_MPEG2
+#undef TRELLIS_DP_SMALL_MAX
 #endif /* HAVE_MPEG2 && !HIGH_BIT_DEPTH */
