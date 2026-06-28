@@ -69,6 +69,8 @@ void x264_ratecontrol_set_weights( x264_t *h, x264_frame_t *frm );
 int  x264_ratecontrol_mb( x264_t *, int bits );
 #define x264_ratecontrol_qp x264_template(ratecontrol_qp)
 int  x264_ratecontrol_qp( x264_t * );
+#define x264_ratecontrol_qpm x264_template(ratecontrol_qpm)
+float x264_ratecontrol_qpm( x264_t * );
 #define x264_ratecontrol_mb_qp x264_template(ratecontrol_mb_qp)
 int  x264_ratecontrol_mb_qp( x264_t *h );
 #define x264_ratecontrol_end x264_template(ratecontrol_end)
