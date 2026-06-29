@@ -1151,6 +1151,13 @@ static int validate_parameters( x264_t *h, int b_open )
         h->param.analyse.b_weighted_bipred = 0;
         h->param.b_open_gop = 0;
     }
+    if( MPEG2 )
+    {
+        /* H.262 Cor.2 7.6: at most 131 P-pictures between I-pictures. */
+        int max_keyint = h->param.i_bframe_adaptive ? 132 : 1 + 131 * (h->param.i_bframe + 1);
+        if( h->param.i_keyint_max > max_keyint )
+            x264_log( h, X264_LOG_WARNING, "keyint >%d exceeds H.262 Cor.2 prediction-count limit\n", max_keyint );
+    }
     if( h->param.b_intra_refresh && h->param.i_bframe_pyramid == X264_B_PYRAMID_NORMAL )
     {
         x264_log( h, X264_LOG_WARNING, "b-pyramid normal + intra-refresh is not supported\n" );
