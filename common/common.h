@@ -355,6 +355,8 @@ struct x264_t
     /* MPEG-2: max MBs per slice, clamped to the row. 0 = one slice per row.
      * Derived from param.i_slice_max_mbs at encoder open. */
     int             i_mpeg2_slice_max_mbs;
+    int             i_mpeg2_vbv_delay;
+    int             b_defer_pic_header;
 #endif
 
     x264_t          *thread[X264_THREAD_MAX+1];
