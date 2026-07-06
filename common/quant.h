@@ -60,6 +60,7 @@ typedef struct
 #if HAVE_MPEG2
     void (*dequant_mpeg2_intra)( dctcoef dct[64], int dequant_mf[64], int precision );
     void (*dequant_mpeg2_inter)( dctcoef dct[64], int dequant_mf[64] );
+    void (*coeff_clip_mpeg2)( dctcoef dct[64] );
 #endif
 
 #define TRELLIS_PARAMS const int *unquant_mf, const uint8_t *zigzag, int lambda2,\
