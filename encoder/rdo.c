@@ -1363,8 +1363,8 @@ int x264_quant_8x8_trellis_mpeg2( x264_t *h, dctcoef *dct, int i_quant_cat, int 
 
     /* Per-block run-rate table in lambda units: rate_lam[L][run] =
      * mpeg2_coef_bits(L, run)*lambda for the non-escape range (L in 1..40,
-     * run in 0..cap). Out-of-range (L>40 or run>largest_run[L]) is escape, a
-     * constant. Building it once moves the VLC lookup and the *lambda multiply
+     * run in 0..cap). L>40 is escape, a constant; dct_vlcs already holds the
+     * escape size for a (level, run) with no code of its own. Building it once moves the VLC lookup and the *lambda multiply
      * out of the inner DP loops, which then index a flat array. The b_first
      * inter-DC-1 special case (run 0, L 1) is handled at the NONE edge only. */
     const int64_t esc_lam = (int64_t)(6+6+12) * lambda;
@@ -1385,13 +1385,10 @@ int x264_quant_8x8_trellis_mpeg2( x264_t *h, dctcoef *dct, int i_quant_cat, int 
     {
         if( !present[L] )
             continue;
-        int lr = dct_vlc_largest_run[L];
         const vlc_large_t *vrow = dct_vlcs[intra_tab][L];
         int64_t *rrow = rate_lam[L];
-        for( int run = 0; run <= lr; run++ )
-            rrow[run] = (int64_t)(vrow[run].i_size + 1) * lambda;
-        for( int run = lr+1; run <= MAX_VLC_RUN; run++ )
-            rrow[run] = esc_lam;
+        for( int run = 0; run <= MAX_VLC_RUN; run++ )
+            rrow[run] = (int64_t)vrow[run].i_size * lambda;
     }
 
     for( int s = first; s < 64; s++ )
