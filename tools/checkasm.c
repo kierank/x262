@@ -1291,8 +1291,49 @@ static int check_dct( uint32_t cpu_ref, uint32_t cpu_new )
             call_a2( dctm_asm.name, pbuf4, (void*)dct8[1] ); \
         }
         TEST_IDCT_MPEG2( add8x8_idct8 );
-        TEST_IDCT_MPEG2( add8x8_idct8_field );
 #undef TEST_IDCT_MPEG2
+/* The changed-flag variants: the inputs mix blocks that leave the prediction
+ * unchanged (no coefficients, a DC that rounds away, a residual clipped by a
+ * saturated prediction) with ordinary ones, so every return value occurs. */
+#define TEST_IDCT_CHANGED_MPEG2( name, nblk ) \
+        if( dctm_asm.name != dctm_ref.name ) \
+        { \
+            set_func_name( #name "_mpeg2" ); \
+            used_asm = 1; \
+            for( int t = 0; t < 64 && ok; t++ ) \
+            { \
+                int pix = rand() % 3; \
+                for( int i = 0; i < 32*32; i++ ) \
+                    pbuf3[i] = pbuf4[i] = pix == 0 ? pbuf1[i] : pix == 1 ? PIXEL_MAX : 0; \
+                for( int b = 0; b < nblk; b++ ) \
+                { \
+                    int mode = rand() % 5; \
+                    for( int i = 0; i < 64; i++ ) \
+                        dct8[b][i] = mode ? 0 : rand()&0x1F ? 0 : (rand() & 0x3FF) - 0x200; \
+                    if( mode == 2 ) \
+                        dct8[b][0] = rand() % 7 - 3; \
+                    else if( mode >= 3 ) \
+                        dct8[b][0] = (mode == 3 ? 1 : -1) * (64 + (rand() & 0x1FF)); \
+                    memcpy( dct8[2+b], dct8[b], sizeof(dct8[b]) ); \
+                } \
+                int rc = call_c1( dctm_c.name, pbuf3, (void*)dct8[0] ); \
+                int ra = (int)call_a1( dctm_asm.name, pbuf4, (void*)dct8[2] ); \
+                if( rc != ra || memcmp( pbuf3, pbuf4, 32*32 * SIZEOF_PIXEL ) ) \
+                { \
+                    ok = 0; \
+                    fprintf( stderr, #name "_mpeg2 [FAILED] returned %d, expected %d\n", ra, rc ); \
+                } \
+            } \
+            memcpy( pbuf3, pbuf1, 32*32 * SIZEOF_PIXEL ); \
+            memcpy( pbuf4, pbuf1, 32*32 * SIZEOF_PIXEL ); \
+            call_c2( dctm_c.name, pbuf3, (void*)dct8[0] ); \
+            call_a2( dctm_asm.name, pbuf4, (void*)dct8[2] ); \
+        }
+        TEST_IDCT_CHANGED_MPEG2( add8x8_idct8_frame, 1 );
+        TEST_IDCT_CHANGED_MPEG2( add8x8_idct8_field, 1 );
+        TEST_IDCT_CHANGED_MPEG2( add8x8_idct8_x2, 2 );
+        TEST_IDCT_CHANGED_MPEG2( add8x8_idct8_x2_chroma, 2 );
+#undef TEST_IDCT_CHANGED_MPEG2
         report( "add_idct8 mpeg2 :" );
 
         ok = 1; used_asm = 0;

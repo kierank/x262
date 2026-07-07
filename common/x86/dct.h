@@ -226,11 +226,15 @@ void x264_zigzag_scan_8x8_field_mpeg2_ssse3 ( int16_t level[64], int16_t dct[64]
 void x264_zigzag_scan_8x8_field_mpeg2_avx512( int16_t level[64], int16_t dct[64] );
 #if ARCH_X86_64
 #define x264_add8x8_idct_mpeg2_sse2 x264_template(add8x8_idct_mpeg2_sse2)
-void x264_add8x8_idct_mpeg2_sse2( uint8_t *pixels, intptr_t stride, int16_t block[64] );
+int x264_add8x8_idct_mpeg2_sse2( uint8_t *pixels, intptr_t stride, int16_t block[64] );
 #define x264_add8x8_idct_mpeg2_sse4 x264_template(add8x8_idct_mpeg2_sse4)
-void x264_add8x8_idct_mpeg2_sse4( uint8_t *pixels, intptr_t stride, int16_t block[64] );
+int x264_add8x8_idct_mpeg2_sse4( uint8_t *pixels, intptr_t stride, int16_t block[64] );
 #define x264_add8x8_idct_mpeg2_avx x264_template(add8x8_idct_mpeg2_avx)
-void x264_add8x8_idct_mpeg2_avx ( uint8_t *pixels, intptr_t stride, int16_t block[64] );
+int x264_add8x8_idct_mpeg2_avx ( uint8_t *pixels, intptr_t stride, int16_t block[64] );
+#define x264_add8x8_idct_mpeg2_x2_avx2 x264_template(add8x8_idct_mpeg2_x2_avx2)
+int x264_add8x8_idct_mpeg2_x2_avx2( uint8_t *pixels, intptr_t stride, int16_t block[2][64] );
+#define x264_add8x8_idct_mpeg2_x2_chroma_avx2 x264_template(add8x8_idct_mpeg2_x2_chroma_avx2)
+int x264_add8x8_idct_mpeg2_x2_chroma_avx2( uint8_t *pixels, intptr_t stride, int16_t block[2][64] );
 #define x264_sub8x8_dct8_mpeg2_sse2 x264_template(sub8x8_dct8_mpeg2_sse2)
 void x264_sub8x8_dct8_mpeg2_sse2       ( int16_t dct[64], uint8_t *pix1, uint8_t *pix2 );
 #define x264_sub8x8_dct8_field_mpeg2_sse2 x264_template(sub8x8_dct8_field_mpeg2_sse2)
