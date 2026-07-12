@@ -242,6 +242,9 @@ typedef struct x264_lookahead_t
     uint8_t                       b_analyse_keyframe;
     int                           i_last_keyframe;
     int                           i_slicetype_length;
+#if HAVE_MPEG2
+    int                           i_mpeg2_b_cost_scale; /* 8.8 fixed point, 0 until an anchor has been through mbtree */
+#endif
     x264_frame_t                  *last_nonb;
     x264_pthread_t                thread_handle;
     x264_sync_frame_list_t        ifbuf;
