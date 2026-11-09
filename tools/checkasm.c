@@ -446,6 +446,80 @@ static int check_pixel( uint32_t cpu_ref, uint32_t cpu_new )
     TEST_PIXEL( sad_aligned, 1 );
     TEST_PIXEL( ssd, 1 );
     TEST_PIXEL( satd, 0 );
+
+    ok = 1, used_asm = 0;
+    if( pixel_asm.satd_pre[PIXEL_16x16] && pixel_asm.satd_pre[PIXEL_16x16] != pixel_ref.satd_pre[PIXEL_16x16] )
+    {
+        /* size, x, y of every partition of a 16x16 fenc */
+        static const uint8_t pre_parts[9][3] = { {PIXEL_16x16, 0, 0}, {PIXEL_16x8, 0, 0}, {PIXEL_16x8, 0, 8},
+                                                 {PIXEL_8x16, 0, 0}, {PIXEL_8x16, 8, 0}, {PIXEL_8x8, 0, 0},
+                                                 {PIXEL_8x8, 8, 0}, {PIXEL_8x8, 0, 8}, {PIXEL_8x8, 8, 8} };
+        ALIGNED_ARRAY_32( int16_t, fenc_pre,[512] );
+        used_asm = 1;
+        /* k = 0: random, k = 1: maxed differences (pbuf3 = ~pbuf4) */
+        for( int k = 0; k < 2 && ok; k++ )
+            for( int j = 0; j < (k ? 0x1000 : 64) && ok; j += k ? 256 : 1 )
+            {
+                pixel *fenc = k ? pbuf3+j : pbuf1;
+                pixel *src = k ? pbuf4+j : pbuf2+j;
+                intptr_t stride = k ? 16 : 64;
+                set_func_name( "satd_fenc_pre_16x16" );
+                call_a( pixel_asm.satd_fenc_pre[PIXEL_16x16], fenc_pre, fenc );
+                set_func_name( "satd_fenc_pre_8x8" );
+                for( int b = 0; b < 4; b++ )
+                    call_a( pixel_asm.satd_fenc_pre[PIXEL_8x8], fenc_pre+256+64*b, fenc+8*(b>>1)+8*FENC_STRIDE*(b&1) );
+                for( int p = 0; p < 9 && ok; p++ )
+                {
+                    int i = pre_parts[p][0], x = pre_parts[p][1], y = pre_parts[p][2];
+                    int16_t *pre = i <= PIXEL_16x8 ? fenc_pre+16*y : fenc_pre+256+64*(2*(x>>3)+(y>>3));
+                    pixel *f = fenc + x + y*FENC_STRIDE;
+                    pixel *s = src + x + y*stride;
+                    int res_c = pixel_c.satd[i]( f, FENC_STRIDE, s, stride );
+                    set_func_name( "satd_pre_%s", pixel_names[i] );
+                    int res_asm = call_a( pixel_asm.satd_pre[i], pre, s, stride );
+                    if( res_c != res_asm )
+                    {
+                        ok = 0;
+                        fprintf( stderr, "satd_pre[%d] %d,%d %s: %d != %d [FAILED]\n", i, x, y, k ? "overflow" : "random", res_c, res_asm );
+                    }
+                    if( i == PIXEL_16x8 )
+                    {
+                        ALIGNED_ARRAY_32( int16_t, pre16x8,[128] );
+                        set_func_name( "satd_fenc_pre_16x8" );
+                        call_a( pixel_asm.satd_fenc_pre[PIXEL_16x8], pre16x8, f );
+                        res_asm = pixel_asm.satd_pre[i]( pre16x8, s, stride );
+                        if( res_c != res_asm )
+                        {
+                            ok = 0;
+                            fprintf( stderr, "satd_fenc_pre_16x8 %d,%d %s: %d != %d [FAILED]\n", x, y, k ? "overflow" : "random", res_c, res_asm );
+                        }
+                    }
+                    /* the x3/x4 forms against four sources, the last three offset in the
+                     * random pass; the overflow pass sits at the end of pbuf4 */
+                    int res_x[4];
+                    pixel *s1 = k ? s : s + 1, *s2 = k ? s : s + 2*stride, *s3 = k ? s : s + 3;
+                    int ref_x[4] = { res_c, pixel_c.satd[i]( f, FENC_STRIDE, s1, stride ),
+                                     pixel_c.satd[i]( f, FENC_STRIDE, s2, stride ),
+                                     pixel_c.satd[i]( f, FENC_STRIDE, s3, stride ) };
+                    set_func_name( "satd_x4_pre_%s", pixel_names[i] );
+                    call_a( pixel_asm.satd_x4_pre[i], pre, s, s1, s2, s3, stride, res_x );
+                    if( memcmp( res_x, ref_x, sizeof(res_x) ) )
+                    {
+                        ok = 0;
+                        fprintf( stderr, "satd_x4_pre[%d] %d,%d %s [FAILED]\n", i, x, y, k ? "overflow" : "random" );
+                    }
+                    set_func_name( "satd_x3_pre_%s", pixel_names[i] );
+                    call_a( pixel_asm.satd_x3_pre[i], pre, s, s1, s2, stride, res_x );
+                    if( memcmp( res_x, ref_x, 3*sizeof(int) ) )
+                    {
+                        ok = 0;
+                        fprintf( stderr, "satd_x3_pre[%d] %d,%d %s [FAILED]\n", i, x, y, k ? "overflow" : "random" );
+                    }
+                }
+            }
+    }
+    report( "pixel satd_pre :" );
+
     TEST_PIXEL( sa8d, 1 );
 
     ok = 1, used_asm = 0;

@@ -4522,6 +4522,269 @@ cglobal pixel_sa8d_8x8, 4,6,8
     shr   eax, 1
     RET
 
+%if ARCH_X86_64
+;-----------------------------------------------------------------------------
+; void pixel_satd_fenc_pre_16x16( int16_t dst[256], uint8_t *fenc )
+; void pixel_satd_fenc_pre_16x8( int16_t dst[128], uint8_t *fenc )
+; void pixel_satd_fenc_pre_8x8( int16_t dst[64], uint8_t *fenc )
+; int  pixel_satd_pre_WxH( int16_t *fenc_pre, uint8_t *pix, intptr_t stride )
+; fenc_pre holds fenc's first (pmaddubsw) stage in the layout of the satd
+; functions above, a 32 byte register a row (16 wide) or a row pair k, k+4
+; (8 wide, 4 per 8x8, an 8x16 reading two 8x8 in a row). The stage is linear,
+; so the candidate's is computed and fenc_pre subtracted: every value of the
+; transform is negated and the satd is unchanged.
+;-----------------------------------------------------------------------------
+%macro LOAD_DUP_8x2P_AVX2 4 ; dst, tmp, 2*mem
+    vpbroadcastq m%1, %3
+    vpbroadcastq m%2, %4
+    vpblendd     m%1, m%1, m%2, 0xf0
+%endmacro
+
+%macro SATD_PRE_END 0
+    vextracti128 xm0, m6, 1
+    paddw        xm0, xm6
+    SATD_END_SSE2 xm0
+%endmacro
+
+%macro SATD_FENC_PRE_16 1 ; rows
+cglobal pixel_satd_fenc_pre_16x%1, 2,2,2
+    mova     m1, [hmul_16p]
+%assign fpre_i 0
+%rep %1
+    vbroadcasti128 m0, [r1+fpre_i*FENC_STRIDE]
+    pmaddubsw      m0, m1
+    mova [r0+fpre_i*32], m0
+%assign fpre_i fpre_i+1
+%endrep
+    RET
+%endmacro
+
+SATD_FENC_PRE_16 16
+SATD_FENC_PRE_16 8
+
+cglobal pixel_satd_fenc_pre_8x8, 2,2,3
+    mova     m2, [hmul_8p]
+%assign fpre_i 0
+%rep 4
+    LOAD_DUP_8x2P_AVX2 0, 1, [r1+fpre_i*FENC_STRIDE], [r1+(fpre_i+4)*FENC_STRIDE]
+    pmaddubsw      m0, m2
+    mova [r0+fpre_i*32], m0
+%assign fpre_i fpre_i+1
+%endrep
+%undef fpre_i
+    RET
+
+; four 16 pixel rows (r3 = 3*stride) less fenc_pre rows %1 to %1+3
+%macro SATD_PRE_16x4 2 ; fenc_pre row, swap/add
+    vbroadcasti128 m0, [r1]
+    vbroadcasti128 m1, [r1+r2]
+    vbroadcasti128 m2, [r1+2*r2]
+    vbroadcasti128 m3, [r1+r3]
+    pmaddubsw      m0, m7
+    pmaddubsw      m1, m7
+    pmaddubsw      m2, m7
+    pmaddubsw      m3, m7
+    psubw          m0, [r0+(%1+0)*32]
+    psubw          m1, [r0+(%1+1)*32]
+    psubw          m2, [r0+(%1+2)*32]
+    psubw          m3, [r0+(%1+3)*32]
+    SATD_8x4_SSE 0, 0, 1, 2, 3, 4, 5, 6, %2
+%endmacro
+
+; rows k, k+4 (r1, r4 = r1+4*stride, %2 = k*stride) less fenc_pre's
+%macro SATD_PRE_SUMSUB8 3 ; dst (number), source offset, fenc_pre offset
+    LOAD_DUP_8x2P_AVX2 %1, 4, [r1+%2], [r4+%2]
+    pmaddubsw     m%1, m7
+    psubw         m%1, [r0+%3]
+%endmacro
+
+%macro SATD_PRE_8x8 2 ; fenc_pre offset, swap/add
+    SATD_PRE_SUMSUB8 0, 0,    %1
+    SATD_PRE_SUMSUB8 1, r2,   %1+32
+    SATD_PRE_SUMSUB8 2, 2*r2, %1+64
+    SATD_PRE_SUMSUB8 3, r3,   %1+96
+    SATD_8x4_SSE 0, 0, 1, 2, 3, 4, 5, 6, %2
+%endmacro
+
+cglobal pixel_satd_pre_16x16, 3,4,8
+    mova     m7, [hmul_16p]
+    lea      r3, [3*r2]
+    SATD_PRE_16x4 0, swap
+    lea      r1, [r1+4*r2]
+    SATD_PRE_16x4 4, add
+    lea      r1, [r1+4*r2]
+    SATD_PRE_16x4 8, add
+    lea      r1, [r1+4*r2]
+    SATD_PRE_16x4 12, add
+    SATD_PRE_END
+
+cglobal pixel_satd_pre_16x8, 3,4,8
+    mova     m7, [hmul_16p]
+    lea      r3, [3*r2]
+    SATD_PRE_16x4 0, swap
+    lea      r1, [r1+4*r2]
+    SATD_PRE_16x4 4, add
+    SATD_PRE_END
+
+cglobal pixel_satd_pre_8x16, 3,5,8
+    mova     m7, [hmul_8p]
+    lea      r3, [3*r2]
+    lea      r4, [r1+4*r2]
+    SATD_PRE_8x8 0, swap
+    lea      r1, [r1+8*r2]
+    lea      r4, [r4+8*r2]
+    SATD_PRE_8x8 128, add
+    SATD_PRE_END
+
+cglobal pixel_satd_pre_8x8, 3,5,8
+    mova     m7, [hmul_8p]
+    lea      r3, [3*r2]
+    lea      r4, [r1+4*r2]
+    SATD_PRE_8x8 0, swap
+    SATD_PRE_END
+
+;-----------------------------------------------------------------------------
+; void pixel_satd_x3_pre_WxH( int16_t *fenc_pre, uint8_t *pix0, uint8_t *pix1,
+;                             uint8_t *pix2, intptr_t stride, int scores[3] )
+; void pixel_satd_x4_pre_WxH( int16_t *fenc_pre, uint8_t *pix0, uint8_t *pix1,
+;                             uint8_t *pix2, uint8_t *pix3, intptr_t stride, int scores[4] )
+; satd_pre of each candidate: the same instructions per candidate, with each group
+; of fenc_pre rows loaded once into m12-m15 and the candidates in m8-m11.
+;-----------------------------------------------------------------------------
+%macro SATD_X_PRE_LOADPRE 1 ; fenc_pre byte offset
+    mova     m12, [fencq+%1+ 0]
+    mova     m13, [fencq+%1+32]
+    mova     m14, [fencq+%1+64]
+    mova     m15, [fencq+%1+96]
+%endmacro
+
+%macro SATD_X_PRE_CAND16 3 ; pix, acc, swap/add
+    vbroadcasti128 m0, [%1]
+    vbroadcasti128 m1, [%1+strideq]
+    vbroadcasti128 m2, [%1+2*strideq]
+    vbroadcasti128 m3, [%1+stride3q]
+    pmaddubsw      m0, m7
+    pmaddubsw      m1, m7
+    pmaddubsw      m2, m7
+    pmaddubsw      m3, m7
+    psubw          m0, m12
+    psubw          m1, m13
+    psubw          m2, m14
+    psubw          m3, m15
+    SATD_8x4_SSE 0, 0, 1, 2, 3, 4, 5, %2, %3
+%endmacro
+
+%macro SATD_X_PRE_CAND8 3 ; pix, acc, swap/add
+    lea            prowq, [%1+4*strideq]
+    LOAD_DUP_8x2P_AVX2 0, 4, [%1],            [prowq]
+    LOAD_DUP_8x2P_AVX2 1, 4, [%1+strideq],    [prowq+strideq]
+    LOAD_DUP_8x2P_AVX2 2, 4, [%1+2*strideq],  [prowq+2*strideq]
+    LOAD_DUP_8x2P_AVX2 3, 4, [%1+stride3q],   [prowq+stride3q]
+    pmaddubsw      m0, m7
+    pmaddubsw      m1, m7
+    pmaddubsw      m2, m7
+    pmaddubsw      m3, m7
+    psubw          m0, m12
+    psubw          m1, m13
+    psubw          m2, m14
+    psubw          m3, m15
+    SATD_8x4_SSE 0, 0, 1, 2, 3, 4, 5, %2, %3
+%endmacro
+
+; one group of every candidate: %1 = 16/8 (width), %2 = number of candidates, %3 = swap/add
+%macro SATD_X_PRE_GROUP 3
+    SATD_X_PRE_CAND%1 pix0q, 8,  %3
+    SATD_X_PRE_CAND%1 pix1q, 9,  %3
+    SATD_X_PRE_CAND%1 pix2q, 10, %3
+%if %2 == 4
+    SATD_X_PRE_CAND%1 pix3q, 11, %3
+%endif
+%endmacro
+
+; rows advance by %1*stride on every candidate
+%macro SATD_X_PRE_ADVANCE 2 ; rows, candidates
+    lea      pix0q, [pix0q+%1*strideq]
+    lea      pix1q, [pix1q+%1*strideq]
+    lea      pix2q, [pix2q+%1*strideq]
+%if %2 == 4
+    lea      pix3q, [pix3q+%1*strideq]
+%endif
+%endmacro
+
+%macro SATD_X_PRE_END 1 ; candidates
+    vextracti128 xm0, m8, 1
+    vextracti128 xm1, m9, 1
+    vextracti128 xm2, m10, 1
+    paddw        xm8, xm0
+    paddw        xm9, xm1
+    paddw        xm10, xm2
+    mova         xm4, [pw_1]
+    pmaddwd      xm8, xm4
+    pmaddwd      xm9, xm4
+    pmaddwd      xm10, xm4
+%if %1 == 4
+    vextracti128 xm3, m11, 1
+    paddw        xm11, xm3
+    pmaddwd      xm11, xm4
+%else
+    pxor         xm11, xm11
+%endif
+    phaddd       xm8, xm9
+    phaddd       xm10, xm11
+    phaddd       xm8, xm10
+%if %1 == 4
+    movu   [scoresq], xm8
+%else
+    movq   [scoresq], xm8
+    pextrd [scoresq+8], xm8, 2
+%endif
+    RET
+%endmacro
+
+%macro SATD_X_PRE 3 ; width, height, candidates
+%if %3 == 4
+cglobal pixel_satd_x4_pre_%1x%2, 7,9,16, fenc, pix0, pix1, pix2, pix3, stride, scores, stride3, prow
+%else
+cglobal pixel_satd_x3_pre_%1x%2, 6,8,16, fenc, pix0, pix1, pix2, stride, scores, stride3, prow
+%endif
+    mova     m7, [hmul_%1p]
+    lea      stride3q, [3*strideq]
+%if %1 == 16
+%assign xpre_g 0
+%rep %2/4
+    SATD_X_PRE_LOADPRE xpre_g*128
+%if xpre_g == 0
+    SATD_X_PRE_GROUP 16, %3, swap
+%else
+    SATD_X_PRE_GROUP 16, %3, add
+%endif
+%if xpre_g < %2/4-1
+    SATD_X_PRE_ADVANCE 4, %3
+%endif
+%assign xpre_g xpre_g+1
+%endrep
+%else ; 8 wide: one group per 8x8 block, rows k and k+4 together
+    SATD_X_PRE_LOADPRE 0
+    SATD_X_PRE_GROUP 8, %3, swap
+%if %2 == 16
+    SATD_X_PRE_ADVANCE 8, %3
+    SATD_X_PRE_LOADPRE 128
+    SATD_X_PRE_GROUP 8, %3, add
+%endif
+%endif
+    SATD_X_PRE_END %3
+%endmacro
+
+SATD_X_PRE 16, 16, 4
+SATD_X_PRE 16, 8,  4
+SATD_X_PRE 8,  16, 4
+SATD_X_PRE 8,  8,  4
+SATD_X_PRE 16, 16, 3
+SATD_X_PRE 16, 8,  3
+SATD_X_PRE 8,  16, 3
+SATD_X_PRE 8,  8,  3
+%endif ; ARCH_X86_64
+
 cglobal intra_sad_x9_8x8, 5,7,8
     %define pred(i,j) [rsp+i*0x40+j*0x20]
 

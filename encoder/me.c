@@ -55,7 +55,46 @@ static const uint8_t mod6m1[8] = {5,0,1,2,3,4,5,0};
 static const int8_t hex2[8][2] = {{-1,-2}, {-2,0}, {-1,2}, {1,2}, {2,0}, {1,-2}, {-1,-2}, {-2,0}};
 static const int8_t square1[9][2] = {{0,0}, {0,-1}, {0,1}, {-1,0}, {1,0}, {-1,-1}, {-1,1}, {1,-1}, {1,1}};
 
-static void refine_subpel( x264_t *h, x264_me_t *m, int hpel_iters, int qpel_iters, int *p_halfpel_thresh, int b_refine_qpel );
+/* fpelcmp of a search, against fenc_pre where fpelcmp has satd_pre forms */
+#define FPELCMP( pix, stride )\
+    ( fenc_pre ? h->pixf.fpelcmp_pre[i_pixel]( fenc_pre, pix, stride )\
+               : h->pixf.fpelcmp[i_pixel]( p_fenc, FENC_STRIDE, pix, stride ) )
+
+#define FPELCMP_X3( pix0, pix1, pix2, stride, costs )\
+do\
+{\
+    if( fenc_pre )\
+        h->pixf.fpelcmp_x3_pre[i_pixel]( fenc_pre, pix0, pix1, pix2, stride, costs );\
+    else\
+        h->pixf.fpelcmp_x3[i_pixel]( p_fenc, pix0, pix1, pix2, stride, costs );\
+} while( 0 )
+
+#define FPELCMP_X4( pix0, pix1, pix2, pix3, stride, costs )\
+do\
+{\
+    if( fenc_pre )\
+        h->pixf.fpelcmp_x4_pre[i_pixel]( fenc_pre, pix0, pix1, pix2, pix3, stride, costs );\
+    else\
+        h->pixf.fpelcmp_x4[i_pixel]( p_fenc, pix0, pix1, pix2, pix3, stride, costs );\
+} while( 0 )
+
+/* Fill buf with fenc's first satd stage for a search of i_pixel; NULL where fpelcmp has
+ * no satd_pre form. Filled per search, so no cached state has to follow fenc. */
+static int16_t *fenc_pre_init( x264_t *h, int16_t *buf, pixel *fenc, int i_pixel )
+{
+    if( i_pixel > PIXEL_8x8 || !h->pixf.fpelcmp_pre[i_pixel] )
+        return NULL;
+    if( i_pixel == PIXEL_8x16 )
+    {
+        h->pixf.satd_fenc_pre[PIXEL_8x8]( buf, fenc );
+        h->pixf.satd_fenc_pre[PIXEL_8x8]( buf+64, fenc+8*FENC_STRIDE );
+    }
+    else
+        h->pixf.satd_fenc_pre[i_pixel]( buf, fenc );
+    return buf;
+}
+
+static void refine_subpel( x264_t *h, x264_me_t *m, int hpel_iters, int qpel_iters, int *p_halfpel_thresh, int b_refine_qpel, int16_t *fenc_pre );
 
 #define BITS_MVD( mx, my )\
     (p_cost_mvx[(mx)*4] + p_cost_mvy[(my)*4])
@@ -63,8 +102,7 @@ static void refine_subpel( x264_t *h, x264_me_t *m, int hpel_iters, int qpel_ite
 #define COST_MV( mx, my )\
 do\
 {\
-    int cost = h->pixf.fpelcmp[i_pixel]( p_fenc, FENC_STRIDE,\
-                   &p_fref_w[(my)*stride+(mx)], stride )\
+    int cost = FPELCMP( &p_fref_w[(my)*stride+(mx)], stride )\
              + BITS_MVD(mx,my);\
     COPY3_IF_LT( bcost, cost, bmx, mx, bmy, my );\
 } while( 0 )
@@ -74,14 +112,14 @@ do\
 {\
     intptr_t stride2 = 16;\
     pixel *src = h->mc.get_ref( pix, &stride2, m->p_fref, stride, mx, my, bw, bh, &m->weight[0] );\
-    cost = h->pixf.fpelcmp[i_pixel]( p_fenc, FENC_STRIDE, src, stride2 )\
+    cost = FPELCMP( src, stride2 )\
          + p_cost_mvx[ mx ] + p_cost_mvy[ my ];\
 } while( 0 )
 
 #define COST_MV_X3_DIR( m0x, m0y, m1x, m1y, m2x, m2y, costs )\
 {\
     pixel *pix_base = p_fref_w + bmx + bmy*stride;\
-    h->pixf.fpelcmp_x3[i_pixel]( p_fenc,\
+    FPELCMP_X3(\
         pix_base + (m0x) + (m0y)*stride,\
         pix_base + (m1x) + (m1y)*stride,\
         pix_base + (m2x) + (m2y)*stride,\
@@ -94,7 +132,7 @@ do\
 #define COST_MV_X4_DIR( m0x, m0y, m1x, m1y, m2x, m2y, m3x, m3y, costs )\
 {\
     pixel *pix_base = p_fref_w + bmx + bmy*stride;\
-    h->pixf.fpelcmp_x4[i_pixel]( p_fenc,\
+    FPELCMP_X4(\
         pix_base + (m0x) + (m0y)*stride,\
         pix_base + (m1x) + (m1y)*stride,\
         pix_base + (m2x) + (m2y)*stride,\
@@ -109,7 +147,7 @@ do\
 #define COST_MV_X4( m0x, m0y, m1x, m1y, m2x, m2y, m3x, m3y )\
 {\
     pixel *pix_base = p_fref_w + omx + omy*stride;\
-    h->pixf.fpelcmp_x4[i_pixel]( p_fenc,\
+    FPELCMP_X4(\
         pix_base + (m0x) + (m0y)*stride,\
         pix_base + (m1x) + (m1y)*stride,\
         pix_base + (m2x) + (m2y)*stride,\
@@ -127,7 +165,7 @@ do\
 
 #define COST_MV_X3_ABS( m0x, m0y, m1x, m1y, m2x, m2y )\
 {\
-    h->pixf.fpelcmp_x3[i_pixel]( p_fenc,\
+    FPELCMP_X3(\
         p_fref_w + (m0x) + (m0y)*stride,\
         p_fref_w + (m1x) + (m1y)*stride,\
         p_fref_w + (m2x) + (m2y)*stride,\
@@ -192,6 +230,8 @@ void x264_me_search_ref( x264_t *h, x264_me_t *m, int16_t (*mvc)[2], int i_mvc, 
     pixel *p_fenc = m->p_fenc[0];
     pixel *p_fref_w = m->p_fref_w;
     ALIGNED_ARRAY_32( pixel, pix,[16*16] );
+    ALIGNED_ARRAY_32( int16_t, fenc_pre_buf,[256] );
+    int16_t *fenc_pre = fenc_pre_init( h, fenc_pre_buf, p_fenc, i_pixel );
     ALIGNED_ARRAY_8( int16_t, mvc_temp,[16],[2] );
 
     ALIGNED_ARRAY_16( int, costs,[16] );
@@ -303,7 +343,7 @@ void x264_me_search_ref( x264_t *h, x264_me_t *m, int16_t (*mvc)[2], int i_mvc, 
          * the predicted motion vector.
          *
          * Disclaimer: this is a post-hoc rationalization for why this hack works. */
-        bcost = h->pixf.fpelcmp[i_pixel]( p_fenc, FENC_STRIDE, &p_fref_w[bmy*stride+bmx], stride );
+        bcost = FPELCMP( &p_fref_w[bmy*stride+bmx], stride );
 
         if( i_mvc > 0 )
         {
@@ -318,7 +358,7 @@ void x264_me_search_ref( x264_t *h, x264_me_t *m, int16_t (*mvc)[2], int i_mvc, 
                 {
                     int mx = mvc_temp[i+1][0];
                     int my = mvc_temp[i+1][1];
-                    cost = h->pixf.fpelcmp[i_pixel]( p_fenc, FENC_STRIDE, &p_fref_w[my*stride+mx], stride ) + BITS_MVD( mx, my );
+                    cost = FPELCMP( &p_fref_w[my*stride+mx], stride ) + BITS_MVD( mx, my );
                     COPY1_IF_LT( bcost, (cost << 4) + i );
                 } while( ++i <= valid_mvcs );
                 bmx = mvc_temp[(bcost&15)+1][0];
@@ -570,7 +610,7 @@ void x264_me_search_ref( x264_t *h, x264_me_t *m, int16_t (*mvc)[2], int i_mvc, 
                     pixel *pix_base = p_fref_w + omx + (omy-4*i)*stride;
                     int dy = i*stride;
 #define SADS(k,x0,y0,x1,y1,x2,y2,x3,y3)\
-                    h->pixf.fpelcmp_x4[i_pixel]( p_fenc,\
+                    FPELCMP_X4(\
                             pix_base x0*i+(y0-2*k+4)*dy,\
                             pix_base x1*i+(y1-2*k+4)*dy,\
                             pix_base x2*i+(y2-2*k+4)*dy,\
@@ -816,7 +856,7 @@ void x264_me_search_ref( x264_t *h, x264_me_t *m, int16_t (*mvc)[2], int i_mvc, 
     {
         int hpel = subpel_iterations[h->mb.i_subpel_refine][2];
         int qpel = MPEG2 ? 0 : subpel_iterations[h->mb.i_subpel_refine][3];
-        refine_subpel( h, m, hpel, qpel, p_halfpel_thresh, 0 );
+        refine_subpel( h, m, hpel, qpel, p_halfpel_thresh, 0, fenc_pre );
     }
 }
 #undef COST_MV
@@ -829,20 +869,22 @@ void x264_me_refine_qpel( x264_t *h, x264_me_t *m )
     if( m->i_pixel <= PIXEL_8x8 )
         m->cost -= m->i_ref_cost;
 
-    refine_subpel( h, m, hpel, qpel, NULL, !MPEG2 );
+    ALIGNED_ARRAY_32( int16_t, fenc_pre_buf,[256] );
+    refine_subpel( h, m, hpel, qpel, NULL, !MPEG2, fenc_pre_init( h, fenc_pre_buf, m->p_fenc[0], m->i_pixel ) );
 }
 
 void x264_me_refine_qpel_refdupe( x264_t *h, x264_me_t *m, int *p_halfpel_thresh )
 {
     int qpel = MPEG2 ? 0 : X264_MIN( 2, subpel_iterations[h->mb.i_subpel_refine][3] );
-    refine_subpel( h, m, 0, qpel, p_halfpel_thresh, 0 );
+    ALIGNED_ARRAY_32( int16_t, fenc_pre_buf,[256] );
+    refine_subpel( h, m, 0, qpel, p_halfpel_thresh, 0, fenc_pre_init( h, fenc_pre_buf, m->p_fenc[0], m->i_pixel ) );
 }
 
 #define COST_MV_SAD( mx, my ) \
 { \
     intptr_t stride = 16; \
     pixel *src = h->mc.get_ref( pix, &stride, m->p_fref, m->i_stride[0], mx, my, bw, bh, &m->weight[0] ); \
-    int cost = h->pixf.fpelcmp[i_pixel]( m->p_fenc[0], FENC_STRIDE, src, stride ) \
+    int cost = FPELCMP( src, stride ) \
              + p_cost_mvx[ mx ] + p_cost_mvy[ my ]; \
     COPY3_IF_LT( bcost, cost, bmx, mx, bmy, my ); \
 }
@@ -886,8 +928,9 @@ if( b_refine_qpel || (dir^1) != odir ) \
     COPY4_IF_LT( bcost, cost, bmx, mx, bmy, my, bdir, dir ); \
 }
 
-static void refine_subpel( x264_t *h, x264_me_t *m, int hpel_iters, int qpel_iters, int *p_halfpel_thresh, int b_refine_qpel )
+static void refine_subpel( x264_t *h, x264_me_t *m, int hpel_iters, int qpel_iters, int *p_halfpel_thresh, int b_refine_qpel, int16_t *fenc_pre )
 {
+    pixel *p_fenc = m->p_fenc[0];
     const int bw = x264_pixel_size[m->i_pixel].w;
     const int bh = x264_pixel_size[m->i_pixel].h;
     const uint16_t *p_cost_mvx = m->p_cost_mv - m->mvp[0];
@@ -928,7 +971,7 @@ static void refine_subpel( x264_t *h, x264_me_t *m, int hpel_iters, int qpel_ite
             src1 = src0 + stride;
             src2 = h->mc.get_ref( pix+32, &stride, m->p_fref, m->i_stride[0], omx-2, omy, bw+4, bh, &m->weight[0] );
             src3 = src2 + 1;
-            h->pixf.fpelcmp_x4[i_pixel]( m->p_fenc[0], src0, src1, src2, src3, stride, costs );
+            FPELCMP_X4( src0, src1, src2, src3, stride, costs );
             costs[0] += p_cost_mvx[omx  ] + p_cost_mvy[omy-2];
             costs[1] += p_cost_mvx[omx  ] + p_cost_mvy[omy+2];
             costs[2] += p_cost_mvx[omx-2] + p_cost_mvy[omy  ];
@@ -1004,7 +1047,7 @@ static void refine_subpel( x264_t *h, x264_me_t *m, int hpel_iters, int qpel_ite
         h->mc.mc_luma( pix+16, 64, m->p_fref, m->i_stride[0], omx, omy+offset, bw, bh, &m->weight[0] );
         h->mc.mc_luma( pix+32, 64, m->p_fref, m->i_stride[0], omx-offset, omy, bw, bh, &m->weight[0] );
         h->mc.mc_luma( pix+48, 64, m->p_fref, m->i_stride[0], omx+offset, omy, bw, bh, &m->weight[0] );
-        h->pixf.fpelcmp_x4[i_pixel]( m->p_fenc[0], pix, pix+16, pix+32, pix+48, 64, costs );
+        FPELCMP_X4( pix, pix+16, pix+32, pix+48, 64, costs );
         costs[0] += p_cost_mvx[omx      ] + p_cost_mvy[omy-offset];
         costs[1] += p_cost_mvx[omx      ] + p_cost_mvy[omy+offset];
         costs[2] += p_cost_mvx[omx-offset] + p_cost_mvy[omy      ];

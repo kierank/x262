@@ -33,6 +33,10 @@
 typedef int  (*x264_pixel_cmp_t)( pixel *, intptr_t, pixel *, intptr_t );
 typedef void (*x264_pixel_cmp_x3_t)( pixel *, pixel *, pixel *, pixel *, intptr_t, int[3] );
 typedef void (*x264_pixel_cmp_x4_t)( pixel *, pixel *, pixel *, pixel *, pixel *, intptr_t, int[4] );
+/* satd against fenc_pre, fenc's first transform stage from satd_fenc_pre */
+typedef int  (*x264_pixel_cmp_pre_t)( int16_t *fenc_pre, pixel *, intptr_t );
+typedef void (*x264_pixel_cmp_x3_pre_t)( int16_t *fenc_pre, pixel *, pixel *, pixel *, intptr_t, int[3] );
+typedef void (*x264_pixel_cmp_x4_pre_t)( int16_t *fenc_pre, pixel *, pixel *, pixel *, pixel *, intptr_t, int[4] );
 
 enum
 {
@@ -80,6 +84,13 @@ typedef struct
     x264_pixel_cmp_t  sad[8];
     x264_pixel_cmp_t  ssd[8];
     x264_pixel_cmp_t satd[8];
+    /* asm only, NULL otherwise. satd_fenc_pre[PIXEL_16x16] and [PIXEL_16x8] fill 16 words
+     * a row from a fenc at FENC_STRIDE; [PIXEL_8x8] fills 64 words, and an 8x16 reads
+     * those of its two 8x8 consecutively. [PIXEL_8x16] is unused. */
+    void (*satd_fenc_pre[4])( int16_t *fenc_pre, pixel *fenc );
+    x264_pixel_cmp_pre_t satd_pre[4];
+    x264_pixel_cmp_x3_pre_t satd_x3_pre[4];
+    x264_pixel_cmp_x4_pre_t satd_x4_pre[4];
     x264_pixel_cmp_t ssim[7];
     x264_pixel_cmp_t sa8d[4];
     x264_pixel_cmp_t mbcmp[8]; /* either satd or sad for subpel refine and mode decision */
@@ -87,6 +98,10 @@ typedef struct
     x264_pixel_cmp_t fpelcmp[8]; /* either satd or sad for fullpel motion search */
     x264_pixel_cmp_x3_t fpelcmp_x3[7];
     x264_pixel_cmp_x4_t fpelcmp_x4[7];
+    /* the satd_pre forms where fpelcmp is satd, else NULL */
+    x264_pixel_cmp_pre_t fpelcmp_pre[4];
+    x264_pixel_cmp_x3_pre_t fpelcmp_x3_pre[4];
+    x264_pixel_cmp_x4_pre_t fpelcmp_x4_pre[4];
     x264_pixel_cmp_t sad_aligned[8]; /* Aligned SAD for mbcmp */
     int (*vsad)( pixel *, intptr_t, int );
     int (*asd8)( pixel *pix1, intptr_t stride1, pixel *pix2, intptr_t stride2, int height );

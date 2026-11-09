@@ -1413,6 +1413,12 @@ void x264_pixel_init( uint32_t cpu, x264_pixel_function_t *pixf )
         pixf->ssd_nv12_core = x264_pixel_ssd_nv12_core_avx2;
 #if ARCH_X86_64
         pixf->sa8d_satd[PIXEL_16x16] = x264_pixel_sa8d_satd_16x16_avx2;
+        pixf->satd_fenc_pre[PIXEL_16x16] = x264_pixel_satd_fenc_pre_16x16_avx2;
+        pixf->satd_fenc_pre[PIXEL_16x8]  = x264_pixel_satd_fenc_pre_16x8_avx2;
+        pixf->satd_fenc_pre[PIXEL_8x8]   = x264_pixel_satd_fenc_pre_8x8_avx2;
+        INIT4( satd_pre, _avx2 );
+        INIT4( satd_x3_pre, _avx2 );
+        INIT4( satd_x4_pre, _avx2 );
 #endif
     }
 

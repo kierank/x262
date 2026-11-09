@@ -1576,6 +1576,13 @@ static void mbcmp_init( x264_t *h )
     memcpy( h->pixf.fpelcmp, satd ? h->pixf.satd : h->pixf.sad, sizeof(h->pixf.fpelcmp) );
     memcpy( h->pixf.fpelcmp_x3, satd ? h->pixf.satd_x3 : h->pixf.sad_x3, sizeof(h->pixf.fpelcmp_x3) );
     memcpy( h->pixf.fpelcmp_x4, satd ? h->pixf.satd_x4 : h->pixf.sad_x4, sizeof(h->pixf.fpelcmp_x4) );
+    for( int i = 0; i < 4; i++ )
+    {
+        int pre = satd && h->pixf.satd_pre[i];
+        h->pixf.fpelcmp_pre[i]    = pre ? h->pixf.satd_pre[i]    : NULL;
+        h->pixf.fpelcmp_x3_pre[i] = pre ? h->pixf.satd_x3_pre[i] : NULL;
+        h->pixf.fpelcmp_x4_pre[i] = pre ? h->pixf.satd_x4_pre[i] : NULL;
+    }
 }
 
 static void chroma_dsp_init( x264_t *h )

@@ -594,6 +594,38 @@ uint64_t x264_pixel_sa8d_satd_16x16_avx       ( pixel *pix1, intptr_t stride1, p
 uint64_t x264_pixel_sa8d_satd_16x16_xop       ( pixel *pix1, intptr_t stride1, pixel *pix2, intptr_t stride2 );
 #define x264_pixel_sa8d_satd_16x16_avx2 x264_template(pixel_sa8d_satd_16x16_avx2)
 uint64_t x264_pixel_sa8d_satd_16x16_avx2      ( pixel *pix1, intptr_t stride1, pixel *pix2, intptr_t stride2 );
+#define x264_pixel_satd_fenc_pre_16x16_avx2 x264_template(pixel_satd_fenc_pre_16x16_avx2)
+void x264_pixel_satd_fenc_pre_16x16_avx2( int16_t *fenc_pre, pixel *fenc );
+#define x264_pixel_satd_fenc_pre_16x8_avx2 x264_template(pixel_satd_fenc_pre_16x8_avx2)
+void x264_pixel_satd_fenc_pre_16x8_avx2( int16_t *fenc_pre, pixel *fenc );
+#define x264_pixel_satd_fenc_pre_8x8_avx2 x264_template(pixel_satd_fenc_pre_8x8_avx2)
+void x264_pixel_satd_fenc_pre_8x8_avx2( int16_t *fenc_pre, pixel *fenc );
+#define x264_pixel_satd_pre_16x16_avx2 x264_template(pixel_satd_pre_16x16_avx2)
+int x264_pixel_satd_pre_16x16_avx2( int16_t *fenc_pre, pixel *pix, intptr_t stride );
+#define x264_pixel_satd_pre_16x8_avx2 x264_template(pixel_satd_pre_16x8_avx2)
+int x264_pixel_satd_pre_16x8_avx2( int16_t *fenc_pre, pixel *pix, intptr_t stride );
+#define x264_pixel_satd_pre_8x16_avx2 x264_template(pixel_satd_pre_8x16_avx2)
+int x264_pixel_satd_pre_8x16_avx2( int16_t *fenc_pre, pixel *pix, intptr_t stride );
+#define x264_pixel_satd_pre_8x8_avx2 x264_template(pixel_satd_pre_8x8_avx2)
+int x264_pixel_satd_pre_8x8_avx2( int16_t *fenc_pre, pixel *pix, intptr_t stride );
+#define DECL_SATD_X_PRE( size ) \
+void x264_pixel_satd_x3_pre_##size##_avx2( int16_t *fenc_pre, pixel *pix0, pixel *pix1, pixel *pix2,\
+                                           intptr_t stride, int scores[3] );\
+void x264_pixel_satd_x4_pre_##size##_avx2( int16_t *fenc_pre, pixel *pix0, pixel *pix1, pixel *pix2,\
+                                           pixel *pix3, intptr_t stride, int scores[4] );
+#define x264_pixel_satd_x3_pre_16x16_avx2 x264_template(pixel_satd_x3_pre_16x16_avx2)
+#define x264_pixel_satd_x3_pre_16x8_avx2 x264_template(pixel_satd_x3_pre_16x8_avx2)
+#define x264_pixel_satd_x3_pre_8x16_avx2 x264_template(pixel_satd_x3_pre_8x16_avx2)
+#define x264_pixel_satd_x3_pre_8x8_avx2 x264_template(pixel_satd_x3_pre_8x8_avx2)
+#define x264_pixel_satd_x4_pre_16x16_avx2 x264_template(pixel_satd_x4_pre_16x16_avx2)
+#define x264_pixel_satd_x4_pre_16x8_avx2 x264_template(pixel_satd_x4_pre_16x8_avx2)
+#define x264_pixel_satd_x4_pre_8x16_avx2 x264_template(pixel_satd_x4_pre_8x16_avx2)
+#define x264_pixel_satd_x4_pre_8x8_avx2 x264_template(pixel_satd_x4_pre_8x8_avx2)
+DECL_SATD_X_PRE( 16x16 )
+DECL_SATD_X_PRE( 16x8 )
+DECL_SATD_X_PRE( 8x16 )
+DECL_SATD_X_PRE( 8x8 )
+#undef DECL_SATD_X_PRE
 
 
 #define DECL_ADS( size, suffix ) \
