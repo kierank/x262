@@ -1626,6 +1626,12 @@ else
     PROF_GEN_LD="-fprofile-generate"
     PROF_USE_CC="-fprofile-use"
     PROF_USE_LD="-fprofile-use"
+    # threaded training runs update the counters from several threads
+    if cc_check "" "-fprofile-generate -fprofile-update=atomic" ; then
+        PROF_GEN_CC="$PROF_GEN_CC -fprofile-update=atomic"
+        PROF_GEN_LD="$PROF_GEN_LD -fprofile-update=atomic"
+    fi
+    cc_check "" "-fprofile-correction -Werror" && PROF_USE_CC="$PROF_USE_CC -fprofile-correction"
 fi
 
 # generate config files

@@ -3,7 +3,7 @@ name: Windows static build
 # Manually triggered only. Cross-compiles a fully static 64-bit Windows x262.exe
 # on an Ubuntu runner using mingw-w64, links it against from-source static builds
 # of dav1d, ffmpeg (lavf+swscale, AV1 via dav1d), l-smash and ffms2 (avisynth is
-# loaded at runtime), runs a PGO pass under Wine, and publishes a zip
+# loaded at runtime), runs a threaded PGO pass under Wine, and publishes a zip
 # (x262.exe + COPYING + BUILD-INFO.txt) as both a workflow artifact and a
 # per-build "x262-r<serial>-<YYYYMMDDHHMMSS>" release.
 
@@ -220,7 +220,20 @@ jobs:
           # xvfb-run provides a display: the runner is headless and some Wine paths
           # touch X even for console programs.
           export WINEDEBUG=-all
-          xvfb-run -a make fprofiled VIDS="$(pwd)/foreman_cif.y4m"
+          clip="$(pwd)/foreman_cif.y4m"
+          {
+            echo "--mpeg2 --preset slow --crf 8 $clip"
+            echo "--mpeg2 --preset medium --crf 8 $clip"
+            echo "--mpeg2 --preset veryfast --crf 8 $clip"
+            echo "--mpeg2 --preset veryslow --crf 8 --frames 100 $clip"
+            echo "--mpeg2 --preset placebo --crf 8 --frames 30 $clip"
+            echo "--mpeg2 --preset slow --crf 8 --interlaced --tff --frames 150 $clip"
+            echo "--mpeg2 --preset slow --crf 8 --interlaced --tff --output-csp i422 --frames 100 $clip"
+            echo "--mpeg2 --preset slow --bitrate 1500 --vbv-maxrate 9800 --vbv-bufsize 1835 --keyint 15 --open-gop --interlaced --tff $clip"
+            echo "--preset medium --crf 23 $clip"
+            echo "--preset slow --crf 20 --frames 100 $clip"
+          } > pgo-runs.txt
+          xvfb-run -a make fprofiled PGO_RUNS="$(pwd)/pgo-runs.txt"
           # `make` already created x262.exe as a symlink to x264.exe; replace it with a
           # real copy so it survives zipping and works standalone on Windows.
           rm -f x262.exe

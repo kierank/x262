@@ -428,11 +428,29 @@ PROF_OPTS += 11
 endif
 endif
 
-ifeq (,$(VIDS))
+ifneq (,$(PGO_RUNS))
+# PGO_RUNS: a file with one x264 command line (options and input, no -o) per line,
+# so the profile can come from the option strings and thread counts actually used
+fprofiled: clean
+	$(MAKE) x264$(EXE) CFLAGSPROF="$(PROF_GEN_CC)" LDFLAGSPROF="$(PROF_GEN_LD)"
+	while read -r args; do \
+		case "$$args" in ''|'#'*) continue ;; esac; \
+		./x264$(EXE) $$args -o $(DEVNULL) < /dev/null || exit 1; \
+	done < $(PGO_RUNS)
+ifeq ($(COMPILER),CL)
+	rm -f x264$(EXE)
+else
+	rm -f $(OBJPROF)
+endif
+	$(MAKE) CFLAGSPROF="$(PROF_USE_CC)" LDFLAGSPROF="$(PROF_USE_LD)"
+	rm -f $(OBJPROF:%.o=%.gcda) $(OBJPROF:%.o=%.gcno) *.dyn pgopti.dpi pgopti.dpi.lock *.pgd *.pgc
+else ifeq (,$(VIDS))
 fprofiled:
 	@echo 'usage: make fprofiled VIDS="infile1 infile2 ..."'
 	@echo 'where infiles are anything that x264 understands,'
 	@echo 'i.e. YUV with resolution in the filename, y4m, or avisynth.'
+	@echo 'or:    make fprofiled PGO_RUNS=file'
+	@echo 'with one x264 command line (options and input, no -o) per line.'
 else
 fprofiled: clean
 	$(MAKE) x264$(EXE) CFLAGSPROF="$(PROF_GEN_CC)" LDFLAGSPROF="$(PROF_GEN_LD)"
