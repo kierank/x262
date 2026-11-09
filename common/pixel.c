@@ -1082,6 +1082,12 @@ void x264_pixel_init( uint32_t cpu, x264_pixel_function_t *pixf )
         pixf->var2[PIXEL_8x8]  = x264_pixel_var2_8x8_avx512;
         pixf->var2[PIXEL_8x16] = x264_pixel_var2_8x16_avx512;
     }
+#if ARCH_X86_64
+    if( cpu&X264_CPU_AVX512ICL )
+    {
+        INIT_ADS( _avx512icl );
+    }
+#endif
 #endif // HAVE_MMX
 #if HAVE_AARCH64
     if( cpu&X264_CPU_NEON )
@@ -1471,6 +1477,12 @@ void x264_pixel_init( uint32_t cpu, x264_pixel_function_t *pixf )
             pixf->var[PIXEL_16x16] = x264_pixel_var_16x16_avx512;
         }
     }
+#if ARCH_X86_64
+    if( cpu&X264_CPU_AVX512ICL )
+    {
+        INIT_ADS( _avx512icl );
+    }
+#endif
 #endif //HAVE_MMX
 
 #if HAVE_ARMV6
