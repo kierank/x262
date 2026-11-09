@@ -2587,6 +2587,16 @@ static void mb_analyse_inter_direct( x264_t *h, x264_mb_analysis_t *a )
     }
 }
 
+/* mbcmp of a 16x16 bipred, against fenc_pre without storing the average where it can be */
+static ALWAYS_INLINE int mb_bi_cost16x16( x264_t *h, int16_t *fenc_pre, pixel *pix, pixel *src0, intptr_t stride0,
+                                          pixel *src1, intptr_t stride1, int weight )
+{
+    if( fenc_pre && weight == 32 )
+        return h->pixf.mbcmp_avg_pre[PIXEL_16x16]( fenc_pre, src0, stride0, src1, stride1 );
+    h->mc.avg[PIXEL_16x16]( pix, 16, src0, stride0, src1, stride1, weight );
+    return h->pixf.mbcmp[PIXEL_16x16]( h->mb.pic.p_fenc[0], FENC_STRIDE, pix, 16 );
+}
+
 static void mb_analyse_inter_b16x16( x264_t *h, x264_mb_analysis_t *a )
 {
     ALIGNED_ARRAY_32( pixel, pix0,[16*16] );
@@ -2693,6 +2703,13 @@ static void mb_analyse_inter_b16x16( x264_t *h, x264_mb_analysis_t *a )
 #endif
 
     int ref_costs = REF_COST( 0, a->l0.bi16x16.i_ref ) + REF_COST( 1, a->l1.bi16x16.i_ref );
+    ALIGNED_ARRAY_32( int16_t, fenc_pre_buf,[256] );
+    int16_t *fenc_pre = NULL;
+    if( h->pixf.mbcmp_avg_pre[PIXEL_16x16] )
+    {
+        h->pixf.satd_fenc_pre[PIXEL_16x16]( fenc_pre_buf, h->mb.pic.p_fenc[0] );
+        fenc_pre = fenc_pre_buf;
+    }
     src0 = h->mc.get_ref( pix0, &stride0,
                           h->mb.pic.p_fref[0][a->l0.bi16x16.i_ref], h->mb.pic.i_stride[0],
                           a->l0.bi16x16.mv[0], a->l0.bi16x16.mv[1], 16, 16, x264_weight_none );
@@ -2700,9 +2717,8 @@ static void mb_analyse_inter_b16x16( x264_t *h, x264_mb_analysis_t *a )
                           h->mb.pic.p_fref[1][a->l1.bi16x16.i_ref], h->mb.pic.i_stride[0],
                           a->l1.bi16x16.mv[0], a->l1.bi16x16.mv[1], 16, 16, x264_weight_none );
 
-    h->mc.avg[PIXEL_16x16]( pix0, 16, src0, stride0, src1, stride1, h->mb.bipred_weight[a->l0.bi16x16.i_ref][a->l1.bi16x16.i_ref] );
-
-    a->i_cost16x16bi = h->pixf.mbcmp[PIXEL_16x16]( h->mb.pic.p_fenc[0], FENC_STRIDE, pix0, 16 )
+    a->i_cost16x16bi = mb_bi_cost16x16( h, fenc_pre, pix0, src0, stride0, src1, stride1,
+                                        h->mb.bipred_weight[a->l0.bi16x16.i_ref][a->l1.bi16x16.i_ref] )
                      + ref_costs
                      + a->l0.bi16x16.cost_mv
                      + a->l1.bi16x16.cost_mv;
@@ -2720,10 +2736,9 @@ static void mb_analyse_inter_b16x16( x264_t *h, x264_mb_analysis_t *a )
                            + a->l1.bi16x16.p_cost_mv_y[-a->l1.bi16x16.mvp[1]];
 
             /* Pairing 2: (0, 0) */
-            h->mc.avg[PIXEL_16x16]( pix0, 16, h->mb.pic.p_fref[0][a->l0.bi16x16.i_ref][0], h->mb.pic.i_stride[0],
-                                    h->mb.pic.p_fref[1][a->l1.bi16x16.i_ref][0], h->mb.pic.i_stride[0],
-                                    h->mb.bipred_weight[a->l0.bi16x16.i_ref][a->l1.bi16x16.i_ref] );
-            int cost_00 = h->pixf.mbcmp[PIXEL_16x16]( h->mb.pic.p_fenc[0], FENC_STRIDE, pix0, 16 )
+            int cost_00 = mb_bi_cost16x16( h, fenc_pre, pix0, h->mb.pic.p_fref[0][a->l0.bi16x16.i_ref][0], h->mb.pic.i_stride[0],
+                                           h->mb.pic.p_fref[1][a->l1.bi16x16.i_ref][0], h->mb.pic.i_stride[0],
+                                           h->mb.bipred_weight[a->l0.bi16x16.i_ref][a->l1.bi16x16.i_ref] )
                         + ref_costs + l0_mv_cost + l1_mv_cost;
             if( cost_00 < a->i_cost16x16bi )
             {
@@ -2740,10 +2755,9 @@ static void mb_analyse_inter_b16x16( x264_t *h, x264_mb_analysis_t *a )
                 src0 = h->mc.get_ref( pix0, &stride0,
                                       h->mb.pic.p_fref[0][a->l0.bi16x16.i_ref], h->mb.pic.i_stride[0],
                                       a->l0.bi16x16.mv[0], a->l0.bi16x16.mv[1], 16, 16, x264_weight_none );
-                h->mc.avg[PIXEL_16x16]( pix0, 16, src0, stride0,
-                                        h->mb.pic.p_fref[1][a->l1.bi16x16.i_ref][0], h->mb.pic.i_stride[0],
-                                        h->mb.bipred_weight[a->l0.bi16x16.i_ref][a->l1.bi16x16.i_ref] );
-                int cost_l0_0 = h->pixf.mbcmp[PIXEL_16x16]( h->mb.pic.p_fenc[0], FENC_STRIDE, pix0, 16 )
+                int cost_l0_0 = mb_bi_cost16x16( h, fenc_pre, pix0, src0, stride0,
+                                                 h->mb.pic.p_fref[1][a->l1.bi16x16.i_ref][0], h->mb.pic.i_stride[0],
+                                                 h->mb.bipred_weight[a->l0.bi16x16.i_ref][a->l1.bi16x16.i_ref] )
                               + ref_costs + a->l0.bi16x16.cost_mv + l1_mv_cost;
                 if( cost_l0_0 < a->i_cost16x16bi )
                 {
@@ -2760,10 +2774,9 @@ static void mb_analyse_inter_b16x16( x264_t *h, x264_mb_analysis_t *a )
                  * above (get_ref only fills pix1 when it has to interpolate; for
                  * aligned MVs it returns a pointer into the reference plane, and
                  * pix1 stays uninitialized). */
-                h->mc.avg[PIXEL_16x16]( pix0, 16, h->mb.pic.p_fref[0][a->l0.bi16x16.i_ref][0], h->mb.pic.i_stride[0],
-                                        src1, stride1,
-                                        h->mb.bipred_weight[a->l0.bi16x16.i_ref][a->l1.bi16x16.i_ref] );
-                int cost_0_l1 = h->pixf.mbcmp[PIXEL_16x16]( h->mb.pic.p_fenc[0], FENC_STRIDE, pix0, 16 )
+                int cost_0_l1 = mb_bi_cost16x16( h, fenc_pre, pix0, h->mb.pic.p_fref[0][a->l0.bi16x16.i_ref][0], h->mb.pic.i_stride[0],
+                                                 src1, stride1,
+                                                 h->mb.bipred_weight[a->l0.bi16x16.i_ref][a->l1.bi16x16.i_ref] )
                               + ref_costs + l0_mv_cost + a->l1.bi16x16.cost_mv;
                 if( cost_0_l1 < a->i_cost16x16bi )
                 {
@@ -2791,10 +2804,9 @@ static void mb_analyse_inter_b16x16( x264_t *h, x264_mb_analysis_t *a )
                            + a->l0.bi16x16.p_cost_mv_y[-a->l0.bi16x16.mvp[1]];
             int l1_mv_cost = a->l1.bi16x16.p_cost_mv[-a->l1.bi16x16.mvp[0]]
                            + a->l1.bi16x16.p_cost_mv_y[-a->l1.bi16x16.mvp[1]];
-            h->mc.avg[PIXEL_16x16]( pix0, 16, h->mb.pic.p_fref[0][a->l0.bi16x16.i_ref][0], h->mb.pic.i_stride[0],
-                                    h->mb.pic.p_fref[1][a->l1.bi16x16.i_ref][0], h->mb.pic.i_stride[0],
-                                    h->mb.bipred_weight[a->l0.bi16x16.i_ref][a->l1.bi16x16.i_ref] );
-            int cost00 = h->pixf.mbcmp[PIXEL_16x16]( h->mb.pic.p_fenc[0], FENC_STRIDE, pix0, 16 )
+            int cost00 = mb_bi_cost16x16( h, fenc_pre, pix0, h->mb.pic.p_fref[0][a->l0.bi16x16.i_ref][0], h->mb.pic.i_stride[0],
+                                          h->mb.pic.p_fref[1][a->l1.bi16x16.i_ref][0], h->mb.pic.i_stride[0],
+                                          h->mb.bipred_weight[a->l0.bi16x16.i_ref][a->l1.bi16x16.i_ref] )
                        + ref_costs + l0_mv_cost + l1_mv_cost;
 
             if( h->mb.b_chroma_me && cost00 < a->i_cost16x16bi )
@@ -3195,6 +3207,28 @@ static void x264_mb_analyse_inter_b16x8_mpeg2( x264_t *h, x264_mb_analysis_t *a 
     int ref_costs = 4 * a->i_lambda;
     intptr_t rs = h->mb.pic.i_stride[0] << 1;
 
+    /* The BI cost is mbcmp_16x16 of both fields' averages, the sum of the two 16x8 satds.
+     * With fenc_pre each field's satd is kept in field_cost instead of its average in
+     * pix0, for weight 32 on both fields. */
+    ALIGNED_ARRAY_32( int16_t, fenc_pre_buf,[256] );
+    int16_t *fenc_pre = NULL;
+    int field_cost[2];
+    if( h->pixf.mbcmp_avg_pre[PIXEL_16x8]
+        && h->mb.bipred_weight[a->l0.me16x8[0].i_ref][a->l1.me16x8[0].i_ref] == 32
+        && h->mb.bipred_weight[a->l0.me16x8[1].i_ref][a->l1.me16x8[1].i_ref] == 32 )
+    {
+        h->pixf.satd_fenc_pre[PIXEL_16x16]( fenc_pre_buf, h->mb.pic.p_fenc_fld[0] );
+        fenc_pre = fenc_pre_buf;
+    }
+#define FIELD_BI( idx, s0, st0, s1, st1, weight )\
+    if( fenc_pre )\
+        field_cost[idx] = h->pixf.mbcmp_avg_pre[PIXEL_16x8]( fenc_pre + 128*(idx), s0, st0, s1, st1 );\
+    else\
+        h->mc.avg[PIXEL_16x8]( &pix0[16*8*(idx)], 16, s0, st0, s1, st1, weight );
+#define FIELD_BI_COST()\
+    ( fenc_pre ? field_cost[0] + field_cost[1]\
+               : h->pixf.mbcmp[PIXEL_16x16]( h->mb.pic.p_fenc_fld[0], FENC_STRIDE, pix0, 16 ) )
+
     /* Baseline BI cost = pairing 1: (L0_MV, L1_MV) for both fields */
     for( int i = 0; i < 2; i++ )
     {
@@ -3203,10 +3237,9 @@ static void x264_mb_analyse_inter_b16x8_mpeg2( x264_t *h, x264_mb_analysis_t *a 
                               a->l0.me16x8[i].mv[0], a->l0.me16x8[i].mv[1], 16, 8, x264_weight_none );
         src1 = h->mc.get_ref( pix1, &stride1, h->mb.pic.p_fref[1][a->l1.me16x8[i].i_ref], rs,
                               a->l1.me16x8[i].mv[0], a->l1.me16x8[i].mv[1], 16, 8, x264_weight_none );
-        h->mc.avg[PIXEL_16x8]( &pix0[16*8*i], 16, src0, stride0, src1, stride1,
-                                h->mb.bipred_weight[a->l0.me16x8[i].i_ref][a->l1.me16x8[i].i_ref] );
+        FIELD_BI( i, src0, stride0, src1, stride1, h->mb.bipred_weight[a->l0.me16x8[i].i_ref][a->l1.me16x8[i].i_ref] );
     }
-    a->i_cost16x16bi = h->pixf.mbcmp[PIXEL_16x16]( h->mb.pic.p_fenc_fld[0], FENC_STRIDE, pix0, 16 )
+    a->i_cost16x16bi = FIELD_BI_COST()
                      + ref_costs + a->l0.me16x8[0].cost_mv + a->l0.me16x8[1].cost_mv
                      + a->l1.me16x8[0].cost_mv + a->l1.me16x8[1].cost_mv;
 
@@ -3230,8 +3263,8 @@ static void x264_mb_analyse_inter_b16x8_mpeg2( x264_t *h, x264_mb_analysis_t *a 
         int cost;
 
         /* (0, 0) */
-        h->mc.avg[PIXEL_16x8]( &pix0[16*8*idx], 16, r0[0], rs, r1[0], rs, weight );
-        cost = h->pixf.mbcmp[PIXEL_16x16]( h->mb.pic.p_fenc_fld[0], FENC_STRIDE, pix0, 16 )
+        FIELD_BI( idx, r0[0], rs, r1[0], rs, weight );
+        cost = FIELD_BI_COST()
              + ref_costs + l0_mv_cost + l1_mv_cost + other_costs;
         if( cost < a->i_cost16x16bi )
         {
@@ -3248,8 +3281,8 @@ static void x264_mb_analyse_inter_b16x8_mpeg2( x264_t *h, x264_mb_analysis_t *a 
             stride0 = 16;
             src0 = h->mc.get_ref( pix0, &stride0, r0, rs,
                                   a->l0.me16x8[idx].mv[0], a->l0.me16x8[idx].mv[1], 16, 8, x264_weight_none );
-            h->mc.avg[PIXEL_16x8]( &pix0[16*8*idx], 16, src0, stride0, r1[0], rs, weight );
-            cost = h->pixf.mbcmp[PIXEL_16x16]( h->mb.pic.p_fenc_fld[0], FENC_STRIDE, pix0, 16 )
+            FIELD_BI( idx, src0, stride0, r1[0], rs, weight );
+            cost = FIELD_BI_COST()
                  + ref_costs + a->l0.me16x8[idx].cost_mv + l1_mv_cost + other_costs;
             if( cost < a->i_cost16x16bi )
             {
@@ -3265,8 +3298,8 @@ static void x264_mb_analyse_inter_b16x8_mpeg2( x264_t *h, x264_mb_analysis_t *a 
             stride1 = 16;
             src1 = h->mc.get_ref( pix1, &stride1, r1, rs,
                                   a->l1.me16x8[idx].mv[0], a->l1.me16x8[idx].mv[1], 16, 8, x264_weight_none );
-            h->mc.avg[PIXEL_16x8]( &pix0[16*8*idx], 16, r0[0], rs, src1, stride1, weight );
-            cost = h->pixf.mbcmp[PIXEL_16x16]( h->mb.pic.p_fenc_fld[0], FENC_STRIDE, pix0, 16 )
+            FIELD_BI( idx, r0[0], rs, src1, stride1, weight );
+            cost = FIELD_BI_COST()
                  + ref_costs + l0_mv_cost + a->l1.me16x8[idx].cost_mv + other_costs;
             if( cost < a->i_cost16x16bi )
             {
@@ -3283,10 +3316,11 @@ static void x264_mb_analyse_inter_b16x8_mpeg2( x264_t *h, x264_mb_analysis_t *a 
                               a->l0.me16x8[idx].mv[0], a->l0.me16x8[idx].mv[1], 16, 8, x264_weight_none );
         src1 = h->mc.get_ref( pix1, &stride1, r1, rs,
                               a->l1.me16x8[idx].mv[0], a->l1.me16x8[idx].mv[1], 16, 8, x264_weight_none );
-        h->mc.avg[PIXEL_16x8]( &pix0[16*8*idx], 16, src0, stride0, src1, stride1,
-                                h->mb.bipred_weight[a->l0.me16x8[idx].i_ref][a->l1.me16x8[idx].i_ref] );
+        FIELD_BI( idx, src0, stride0, src1, stride1, h->mb.bipred_weight[a->l0.me16x8[idx].i_ref][a->l1.me16x8[idx].i_ref] );
     }
     }
+#undef FIELD_BI
+#undef FIELD_BI_COST
 
     /* Chroma ME for the BI path */
     if( h->mb.b_chroma_me )

@@ -37,6 +37,8 @@ typedef void (*x264_pixel_cmp_x4_t)( pixel *, pixel *, pixel *, pixel *, pixel *
 typedef int  (*x264_pixel_cmp_pre_t)( int16_t *fenc_pre, pixel *, intptr_t );
 typedef void (*x264_pixel_cmp_x3_pre_t)( int16_t *fenc_pre, pixel *, pixel *, pixel *, intptr_t, int[3] );
 typedef void (*x264_pixel_cmp_x4_pre_t)( int16_t *fenc_pre, pixel *, pixel *, pixel *, pixel *, intptr_t, int[4] );
+/* satd against fenc_pre of the weight 32 average of src0 and src1 */
+typedef int  (*x264_pixel_cmp_avg_pre_t)( int16_t *fenc_pre, pixel *src0, intptr_t, pixel *src1, intptr_t );
 
 enum
 {
@@ -91,10 +93,12 @@ typedef struct
     x264_pixel_cmp_pre_t satd_pre[4];
     x264_pixel_cmp_x3_pre_t satd_x3_pre[4];
     x264_pixel_cmp_x4_pre_t satd_x4_pre[4];
+    x264_pixel_cmp_avg_pre_t satd_avg_pre[4];
     x264_pixel_cmp_t ssim[7];
     x264_pixel_cmp_t sa8d[4];
     x264_pixel_cmp_t mbcmp[8]; /* either satd or sad for subpel refine and mode decision */
     x264_pixel_cmp_t mbcmp_unaligned[8]; /* unaligned mbcmp for subpel */
+    x264_pixel_cmp_avg_pre_t mbcmp_avg_pre[4]; /* satd_avg_pre where mbcmp is satd, else NULL */
     x264_pixel_cmp_t fpelcmp[8]; /* either satd or sad for fullpel motion search */
     x264_pixel_cmp_x3_t fpelcmp_x3[7];
     x264_pixel_cmp_x4_t fpelcmp_x4[7];

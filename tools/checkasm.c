@@ -515,6 +515,22 @@ static int check_pixel( uint32_t cpu_ref, uint32_t cpu_new )
                         ok = 0;
                         fprintf( stderr, "satd_x3_pre[%d] %d,%d %s [FAILED]\n", i, x, y, k ? "overflow" : "random" );
                     }
+                    /* the weight 32 average of two sources with their own strides */
+                    int w = x264_pixel_size[i].w, hgt = x264_pixel_size[i].h;
+                    pixel *s_b = k ? s : pbuf2 + 1280 + (j^5) + x + y*32;
+                    intptr_t stride_b = k ? stride : 32;
+                    ALIGNED_16( pixel avg[16*16] );
+                    for( int yy = 0; yy < hgt; yy++ )
+                        for( int xx = 0; xx < w; xx++ )
+                            avg[yy*16+xx] = (s[yy*stride+xx] + s_b[yy*stride_b+xx] + 1) >> 1;
+                    int res_avg_c = pixel_c.satd[i]( f, FENC_STRIDE, avg, 16 );
+                    set_func_name( "satd_avg_pre_%s", pixel_names[i] );
+                    int res_avg_asm = call_a( pixel_asm.satd_avg_pre[i], pre, s, stride, s_b, stride_b );
+                    if( res_avg_c != res_avg_asm )
+                    {
+                        ok = 0;
+                        fprintf( stderr, "satd_avg_pre[%d] %d,%d %s: %d != %d [FAILED]\n", i, x, y, k ? "overflow" : "random", res_avg_c, res_avg_asm );
+                    }
                 }
             }
     }

@@ -1419,6 +1419,7 @@ void x264_pixel_init( uint32_t cpu, x264_pixel_function_t *pixf )
         INIT4( satd_pre, _avx2 );
         INIT4( satd_x3_pre, _avx2 );
         INIT4( satd_x4_pre, _avx2 );
+        INIT4( satd_avg_pre, _avx2 );
 #endif
     }
 

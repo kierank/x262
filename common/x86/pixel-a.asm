@@ -4783,6 +4783,87 @@ SATD_X_PRE 16, 16, 3
 SATD_X_PRE 16, 8,  3
 SATD_X_PRE 8,  16, 3
 SATD_X_PRE 8,  8,  3
+
+;-----------------------------------------------------------------------------
+; int pixel_satd_avg_pre_WxH( int16_t *fenc_pre, uint8_t *src0, intptr_t stride0,
+;                             uint8_t *src1, intptr_t stride1 )
+; satd_pre of pavgb( src0, src1 ), mc.avg's weight 32 bipred, without storing it.
+;-----------------------------------------------------------------------------
+%macro SATD_AVG_PRE_ROW16 3 ; dst (number), src0 offset, src1 offset
+    vbroadcasti128 m%1, [src0q+%2]
+    vbroadcasti128 m4,  [src1q+%3]
+    pavgb          m%1, m4
+    pmaddubsw      m%1, m7
+%endmacro
+
+%macro SATD_AVG_PRE_16x4 2 ; fenc_pre row, swap/add
+    SATD_AVG_PRE_ROW16 0, 0,            0
+    SATD_AVG_PRE_ROW16 1, stride0q,     stride1q
+    SATD_AVG_PRE_ROW16 2, 2*stride0q,   2*stride1q
+    SATD_AVG_PRE_ROW16 3, stride0x3q,   stride1x3q
+    psubw          m0, [fencq+(%1+0)*32]
+    psubw          m1, [fencq+(%1+1)*32]
+    psubw          m2, [fencq+(%1+2)*32]
+    psubw          m3, [fencq+(%1+3)*32]
+    SATD_8x4_SSE 0, 0, 1, 2, 3, 4, 5, 6, %2
+%endmacro
+
+; rows k and k+4 of each source (prow0/prow1 four rows down)
+%macro SATD_AVG_PRE_ROW8 3 ; dst (number), src0 offset, src1 offset
+    LOAD_DUP_8x2P_AVX2 %1, 4, [src0q+%2], [prow0q+%2]
+    LOAD_DUP_8x2P_AVX2 5,  4, [src1q+%3], [prow1q+%3]
+    pavgb          m%1, m5
+    pmaddubsw      m%1, m7
+%endmacro
+
+%macro SATD_AVG_PRE_8x8 2 ; fenc_pre byte offset, swap/add
+    lea            prow0q, [src0q+4*stride0q]
+    lea            prow1q, [src1q+4*stride1q]
+    SATD_AVG_PRE_ROW8 0, 0,            0
+    SATD_AVG_PRE_ROW8 1, stride0q,     stride1q
+    SATD_AVG_PRE_ROW8 2, 2*stride0q,   2*stride1q
+    SATD_AVG_PRE_ROW8 3, stride0x3q,   stride1x3q
+    psubw          m0, [fencq+%1+ 0]
+    psubw          m1, [fencq+%1+32]
+    psubw          m2, [fencq+%1+64]
+    psubw          m3, [fencq+%1+96]
+    SATD_8x4_SSE 0, 0, 1, 2, 3, 4, 5, 6, %2
+%endmacro
+
+%macro SATD_AVG_PRE 2 ; width, height
+cglobal pixel_satd_avg_pre_%1x%2, 5,9,8, fenc, src0, stride0, src1, stride1, stride0x3, stride1x3, prow0, prow1
+    mova     m7, [hmul_%1p]
+    lea      stride0x3q, [3*stride0q]
+    lea      stride1x3q, [3*stride1q]
+%if %1 == 16
+%assign avgpre_g 0
+%rep %2/4
+%if avgpre_g == 0
+    SATD_AVG_PRE_16x4 0, swap
+%else
+    SATD_AVG_PRE_16x4 avgpre_g*4, add
+%endif
+%if avgpre_g < %2/4-1
+    lea      src0q, [src0q+4*stride0q]
+    lea      src1q, [src1q+4*stride1q]
+%endif
+%assign avgpre_g avgpre_g+1
+%endrep
+%else
+    SATD_AVG_PRE_8x8 0, swap
+%if %2 == 16
+    lea      src0q, [src0q+8*stride0q]
+    lea      src1q, [src1q+8*stride1q]
+    SATD_AVG_PRE_8x8 128, add
+%endif
+%endif
+    SATD_PRE_END
+%endmacro
+
+SATD_AVG_PRE 16, 16
+SATD_AVG_PRE 16, 8
+SATD_AVG_PRE 8,  16
+SATD_AVG_PRE 8,  8
 %endif ; ARCH_X86_64
 
 cglobal intra_sad_x9_8x8, 5,7,8

@@ -78,12 +78,10 @@ do\
         h->pixf.fpelcmp_x4[i_pixel]( p_fenc, pix0, pix1, pix2, pix3, stride, costs );\
 } while( 0 )
 
-/* Fill buf with fenc's first satd stage for a search of i_pixel; NULL where fpelcmp has
- * no satd_pre form. Filled per search, so no cached state has to follow fenc. */
-static int16_t *fenc_pre_init( x264_t *h, int16_t *buf, pixel *fenc, int i_pixel )
+/* Fill buf with fenc's first satd stage for i_pixel. Filled per search, so no cached
+ * state has to follow fenc. */
+static int16_t *fenc_pre_fill( x264_t *h, int16_t *buf, pixel *fenc, int i_pixel )
 {
-    if( i_pixel > PIXEL_8x8 || !h->pixf.fpelcmp_pre[i_pixel] )
-        return NULL;
     if( i_pixel == PIXEL_8x16 )
     {
         h->pixf.satd_fenc_pre[PIXEL_8x8]( buf, fenc );
@@ -92,6 +90,14 @@ static int16_t *fenc_pre_init( x264_t *h, int16_t *buf, pixel *fenc, int i_pixel
     else
         h->pixf.satd_fenc_pre[i_pixel]( buf, fenc );
     return buf;
+}
+
+/* fenc_pre for a search, NULL where fpelcmp has no satd_pre form */
+static int16_t *fenc_pre_init( x264_t *h, int16_t *buf, pixel *fenc, int i_pixel )
+{
+    if( i_pixel > PIXEL_8x8 || !h->pixf.fpelcmp_pre[i_pixel] )
+        return NULL;
+    return fenc_pre_fill( h, buf, fenc, i_pixel );
 }
 
 static void refine_subpel( x264_t *h, x264_me_t *m, int hpel_iters, int qpel_iters, int *p_halfpel_thresh, int b_refine_qpel, int16_t *fenc_pre );
@@ -1158,6 +1164,11 @@ static ALWAYS_INLINE void me_refine_bidir( x264_t *h, x264_me_t *m0, x264_me_t *
         bm0x > h->mb.mv_max_spel[0] - 8*offset || bm1x > h->mb.mv_max_spel[0] - 8*offset )
         return;
 
+    /* Without RD the average is only costed, so it need not be stored. */
+    ALIGNED_ARRAY_32( int16_t, fenc_pre_buf,[256] );
+    int16_t *fenc_pre = !rd && i_weight == 32 && i_pixel <= PIXEL_8x8 && h->pixf.mbcmp_avg_pre[i_pixel]
+                      ? fenc_pre_fill( h, fenc_pre_buf, m0->p_fenc[0], i_pixel ) : NULL;
+
     if( rd && m0->i_pixel != PIXEL_16x16 && i8 != 0 )
     {
         x264_mb_predict_mv( h, 0, i8<<2, bw>>2, m0->mvp );
@@ -1197,9 +1208,16 @@ static ALWAYS_INLINE void me_refine_bidir( x264_t *h, x264_me_t *m0, x264_me_t *
                 int i0 = 4 + 3*dia4d[j][0] + dia4d[j][1];
                 int i1 = 4 + 3*dia4d[j][2] + dia4d[j][3];
                 visited[(m0x)&7][(m0y)&7][(m1x)&7] |= (1<<((m1y)&7));
-                h->mc.avg[i_pixel]( pix, FDEC_STRIDE, src[0][0][i0], stride[0][0][i0], src[0][1][i1], stride[0][1][i1], i_weight );
-                int cost = h->pixf.mbcmp[i_pixel]( m0->p_fenc[0], FENC_STRIDE, pix, FDEC_STRIDE )
-                         + p_cost_m0x[m0x] + p_cost_m0y[m0y] + p_cost_m1x[m1x] + p_cost_m1y[m1y];
+                int cost;
+                if( fenc_pre )
+                    cost = h->pixf.mbcmp_avg_pre[i_pixel]( fenc_pre, src[0][0][i0], stride[0][0][i0],
+                                                           src[0][1][i1], stride[0][1][i1] );
+                else
+                {
+                    h->mc.avg[i_pixel]( pix, FDEC_STRIDE, src[0][0][i0], stride[0][0][i0], src[0][1][i1], stride[0][1][i1], i_weight );
+                    cost = h->pixf.mbcmp[i_pixel]( m0->p_fenc[0], FENC_STRIDE, pix, FDEC_STRIDE );
+                }
+                cost += p_cost_m0x[m0x] + p_cost_m0y[m0y] + p_cost_m1x[m1x] + p_cost_m1y[m1y];
                 if( rd )
                 {
                     if( cost < SATD_THRESH(bcost) )

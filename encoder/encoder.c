@@ -1571,6 +1571,8 @@ static void mbcmp_init( x264_t *h )
                                : satd ? h->pixf.intra_satd_x9_4x4 : h->pixf.intra_sad_x9_4x4;
     h->pixf.intra_mbcmp_x9_8x8 = h->param.b_cpu_independent || h->mb.b_lossless ? NULL
                                : satd ? h->pixf.intra_sa8d_x9_8x8 : h->pixf.intra_sad_x9_8x8;
+    for( int i = 0; i < 4; i++ )
+        h->pixf.mbcmp_avg_pre[i] = satd && h->pixf.satd_pre[i] ? h->pixf.satd_avg_pre[i] : NULL;
     if( !MPEG2 )
         satd &= h->param.analyse.i_me_method == X264_ME_TESA;
     memcpy( h->pixf.fpelcmp, satd ? h->pixf.satd : h->pixf.sad, sizeof(h->pixf.fpelcmp) );

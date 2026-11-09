@@ -626,6 +626,14 @@ DECL_SATD_X_PRE( 16x8 )
 DECL_SATD_X_PRE( 8x16 )
 DECL_SATD_X_PRE( 8x8 )
 #undef DECL_SATD_X_PRE
+#define x264_pixel_satd_avg_pre_16x16_avx2 x264_template(pixel_satd_avg_pre_16x16_avx2)
+int x264_pixel_satd_avg_pre_16x16_avx2( int16_t *fenc_pre, pixel *src0, intptr_t stride0, pixel *src1, intptr_t stride1 );
+#define x264_pixel_satd_avg_pre_16x8_avx2 x264_template(pixel_satd_avg_pre_16x8_avx2)
+int x264_pixel_satd_avg_pre_16x8_avx2( int16_t *fenc_pre, pixel *src0, intptr_t stride0, pixel *src1, intptr_t stride1 );
+#define x264_pixel_satd_avg_pre_8x16_avx2 x264_template(pixel_satd_avg_pre_8x16_avx2)
+int x264_pixel_satd_avg_pre_8x16_avx2( int16_t *fenc_pre, pixel *src0, intptr_t stride0, pixel *src1, intptr_t stride1 );
+#define x264_pixel_satd_avg_pre_8x8_avx2 x264_template(pixel_satd_avg_pre_8x8_avx2)
+int x264_pixel_satd_avg_pre_8x8_avx2( int16_t *fenc_pre, pixel *src0, intptr_t stride0, pixel *src1, intptr_t stride1 );
 
 
 #define DECL_ADS( size, suffix ) \
