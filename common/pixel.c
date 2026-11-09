@@ -505,6 +505,10 @@ SATD_X_DECL6( _ssse3_atom )
 SATD_X_DECL7( _sse4 )
 SATD_X_DECL7( _avx )
 SATD_X_DECL7( _xop )
+SATD_X( 16x16, _avx2 )
+SATD_X( 16x8, _avx2 )
+SATD_X( 8x16, _avx2 )
+SATD_X( 8x8, _avx2 )
 SATD_X_DECL7( _avx512 )
 #endif // !HIGH_BIT_DEPTH
 #endif
@@ -1395,6 +1399,8 @@ void x264_pixel_init( uint32_t cpu, x264_pixel_function_t *pixf )
         INIT2( sad_x3, _avx2 );
         INIT2( sad_x4, _avx2 );
         INIT4( satd, _avx2 );
+        INIT4( satd_x3, _avx2 );
+        INIT4( satd_x4, _avx2 );
         INIT2( hadamard_ac, _avx2 );
         INIT_ADS( _avx2 );
         pixf->sa8d[PIXEL_8x8]  = x264_pixel_sa8d_8x8_avx2;
