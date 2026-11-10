@@ -1542,6 +1542,10 @@ void x264_zigzag_init( uint32_t cpu, x264_zigzag_function_t *pf_progressive, x26
         pf_progressive->scan_8x8 = x264_zigzag_scan_8x8_frame_xop;
         pf_interlaced->scan_8x8 = x264_zigzag_scan_8x8_field_xop;
     }
+#if ARCH_X86_64
+    if( cpu&X264_CPU_AVX2 )
+        pf_progressive->scan_8x8 = x264_zigzag_scan_8x8_frame_avx2;
+#endif
     if( cpu&X264_CPU_AVX512 )
     {
         pf_interlaced->scan_4x4  = x264_zigzag_scan_4x4_field_avx512;

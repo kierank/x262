@@ -189,6 +189,8 @@ void x264_zigzag_scan_8x8_frame_ssse3 ( int16_t level[64], int16_t dct[64] );
 void x264_zigzag_scan_8x8_frame_avx   ( dctcoef level[64], dctcoef dct[64] );
 #define x264_zigzag_scan_8x8_frame_xop x264_template(zigzag_scan_8x8_frame_xop)
 void x264_zigzag_scan_8x8_frame_xop   ( int16_t level[64], int16_t dct[64] );
+#define x264_zigzag_scan_8x8_frame_avx2 x264_template(zigzag_scan_8x8_frame_avx2)
+void x264_zigzag_scan_8x8_frame_avx2  ( dctcoef level[64], dctcoef dct[64] );
 #define x264_zigzag_scan_8x8_frame_avx512 x264_template(zigzag_scan_8x8_frame_avx512)
 void x264_zigzag_scan_8x8_frame_avx512( dctcoef level[64], dctcoef dct[64] );
 #define x264_zigzag_scan_4x4_frame_mmx x264_template(zigzag_scan_4x4_frame_mmx)
