@@ -85,7 +85,15 @@ static void x264_write_dct_vlc_mpeg2( x264_t *h, dctcoef *l, int intra_tab )
     /* minus one because runlevel is zero-indexed and backwards */
     int i_total = h->quantf.coeff_level_run[DCT_LUMA_8x8]( l, &runlevel ) - 1;
     uint64_t mask = runlevel.mask64;
-    int prev = inter ? -1 : 0; // compensate for the DC coefficient set to zero
+    int prev = inter ? -1 : 0;
+    /* The intra DC has its own code and is skipped here, not cleared in l[]:
+     * a 16-bit store just before coeff_level_run's wide loads would fail
+     * store forwarding. Its level is the first one coded, the highest index. */
+    if( !inter && (mask & 1) )
+    {
+        mask &= ~1ULL;
+        i_total--;
+    }
 
 #if !RDO_SKIP_BS
     /* The bits this block writes are also the current-scan / current-table
@@ -336,7 +344,6 @@ void x264_macroblock_write_vlc_mpeg2( x264_t *h )
         vlc_large_t eob = dct_vlcs[h->fenc->b_alt_intra_vlc][0][0];
         for( int i = 0; i < blockcount; i++ )
         {
-            h->dct.mpeg2_8x8[i][0] = 0;
             int dc_size = h->mb.i_dct_dc_size[i];
             vlc_large_t dc = i < 4 ? x264_dc_luma_code[dc_size] : x264_dc_chroma_code[dc_size];
             /* dct_dc_size VLC + dct_dc_differential (i_dct_dc_diff is masked to dc_size bits) */
