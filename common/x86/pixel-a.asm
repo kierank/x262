@@ -4404,36 +4404,28 @@ HADAMARD_AC_SSE2
 SA8D_SATD
 %endif
 
+; 8 pixel rows %3 and %4 as [%3 %3 | %4 %4]
+%macro LOAD_DUP_8x2P_AVX2 4 ; dst, tmp, 2*mem
+    vpbroadcastq m%1, %3
+    vpbroadcastq m%2, %4
+    vpblendd     m%1, m%1, m%2, 0xf0
+%endmacro
+
+%macro LOAD_SUMSUB_8x2P_AVX2 7 ; dst, 2*tmp, mul, offset, fenc row +4, ref row +4
+    LOAD_DUP_8x2P_AVX2 %1, %2, [r0+%5*r1], [r0+%6]
+    LOAD_DUP_8x2P_AVX2 %2, %3, [r2+%5*r3], [r2+%7]
+    pmaddubsw m%1, m%4
+    pmaddubsw m%2, m%4
+    psubw     m%1, m%2
+%endmacro
+
 %macro LOAD_SUMSUB_8x8P_AVX2 7 ; 4*dst, 2*tmp, mul]
-    movq   xm%1, [r0]
-    movq   xm%3, [r2]
-    movq   xm%2, [r0+r1]
-    movq   xm%4, [r2+r3]
-    vinserti128 m%1, m%1, [r0+4*r1], 1
-    vinserti128 m%3, m%3, [r2+4*r3], 1
-    vinserti128 m%2, m%2, [r0+r4], 1
-    vinserti128 m%4, m%4, [r2+r5], 1
-    punpcklqdq m%1, m%1
-    punpcklqdq m%3, m%3
-    punpcklqdq m%2, m%2
-    punpcklqdq m%4, m%4
-    DIFF_SUMSUB_SSSE3 %1, %3, %2, %4, %7
+    LOAD_SUMSUB_8x2P_AVX2 %1, %5, %6, %7, 0, 4*r1, 4*r3
+    LOAD_SUMSUB_8x2P_AVX2 %2, %5, %6, %7, 1, r4, r5
     lea      r0, [r0+2*r1]
     lea      r2, [r2+2*r3]
-
-    movq   xm%3, [r0]
-    movq   xm%5, [r2]
-    movq   xm%4, [r0+r1]
-    movq   xm%6, [r2+r3]
-    vinserti128 m%3, m%3, [r0+4*r1], 1
-    vinserti128 m%5, m%5, [r2+4*r3], 1
-    vinserti128 m%4, m%4, [r0+r4], 1
-    vinserti128 m%6, m%6, [r2+r5], 1
-    punpcklqdq m%3, m%3
-    punpcklqdq m%5, m%5
-    punpcklqdq m%4, m%4
-    punpcklqdq m%6, m%6
-    DIFF_SUMSUB_SSSE3 %3, %5, %4, %6, %7
+    LOAD_SUMSUB_8x2P_AVX2 %3, %5, %6, %7, 0, 4*r1, 4*r3
+    LOAD_SUMSUB_8x2P_AVX2 %4, %5, %6, %7, 1, r4, r5
 %endmacro
 
 %macro SATD_START_AVX2 2-3 0
@@ -4537,12 +4529,6 @@ cglobal pixel_sa8d_8x8, 4,6,8
 ; so the candidate's is computed and fenc_pre subtracted: every value of the
 ; transform is negated and the satd is unchanged.
 ;-----------------------------------------------------------------------------
-%macro LOAD_DUP_8x2P_AVX2 4 ; dst, tmp, 2*mem
-    vpbroadcastq m%1, %3
-    vpbroadcastq m%2, %4
-    vpblendd     m%1, m%1, m%2, 0xf0
-%endmacro
-
 %macro SATD_PRE_END 0
     vextracti128 xm0, m6, 1
     paddw        xm0, xm6
