@@ -645,6 +645,38 @@ int x264_pixel_satd_avg_pre_16x8_avx2( int16_t *fenc_pre, pixel *src0, intptr_t 
 int x264_pixel_satd_avg_pre_8x16_avx2( int16_t *fenc_pre, pixel *src0, intptr_t stride0, pixel *src1, intptr_t stride1 );
 #define x264_pixel_satd_avg_pre_8x8_avx2 x264_template(pixel_satd_avg_pre_8x8_avx2)
 int x264_pixel_satd_avg_pre_8x8_avx2( int16_t *fenc_pre, pixel *src0, intptr_t stride0, pixel *src1, intptr_t stride1 );
+#define x264_pixel_satd_pre_16x16_avx512icl x264_template(pixel_satd_pre_16x16_avx512icl)
+int x264_pixel_satd_pre_16x16_avx512icl( int16_t *fenc_pre, pixel *pix, intptr_t stride );
+#define x264_pixel_satd_avg_pre_16x16_avx512icl x264_template(pixel_satd_avg_pre_16x16_avx512icl)
+int x264_pixel_satd_avg_pre_16x16_avx512icl( int16_t *fenc_pre, pixel *src0, intptr_t stride0, pixel *src1, intptr_t stride1 );
+#define x264_pixel_satd_x3_pre_16x16_avx512icl x264_template(pixel_satd_x3_pre_16x16_avx512icl)
+void x264_pixel_satd_x3_pre_16x16_avx512icl( int16_t *fenc_pre, pixel *pix0, pixel *pix1, pixel *pix2, intptr_t stride, int scores[3] );
+#define x264_pixel_satd_x4_pre_16x16_avx512icl x264_template(pixel_satd_x4_pre_16x16_avx512icl)
+void x264_pixel_satd_x4_pre_16x16_avx512icl( int16_t *fenc_pre, pixel *pix0, pixel *pix1, pixel *pix2, pixel *pix3, intptr_t stride, int scores[4] );
+#define x264_pixel_satd_pre_16x8_avx512icl x264_template(pixel_satd_pre_16x8_avx512icl)
+int x264_pixel_satd_pre_16x8_avx512icl( int16_t *fenc_pre, pixel *pix, intptr_t stride );
+#define x264_pixel_satd_avg_pre_16x8_avx512icl x264_template(pixel_satd_avg_pre_16x8_avx512icl)
+int x264_pixel_satd_avg_pre_16x8_avx512icl( int16_t *fenc_pre, pixel *src0, intptr_t stride0, pixel *src1, intptr_t stride1 );
+#define x264_pixel_satd_x3_pre_16x8_avx512icl x264_template(pixel_satd_x3_pre_16x8_avx512icl)
+void x264_pixel_satd_x3_pre_16x8_avx512icl( int16_t *fenc_pre, pixel *pix0, pixel *pix1, pixel *pix2, intptr_t stride, int scores[3] );
+#define x264_pixel_satd_x4_pre_16x8_avx512icl x264_template(pixel_satd_x4_pre_16x8_avx512icl)
+void x264_pixel_satd_x4_pre_16x8_avx512icl( int16_t *fenc_pre, pixel *pix0, pixel *pix1, pixel *pix2, pixel *pix3, intptr_t stride, int scores[4] );
+#define x264_pixel_satd_pre_8x16_avx512icl x264_template(pixel_satd_pre_8x16_avx512icl)
+int x264_pixel_satd_pre_8x16_avx512icl( int16_t *fenc_pre, pixel *pix, intptr_t stride );
+#define x264_pixel_satd_avg_pre_8x16_avx512icl x264_template(pixel_satd_avg_pre_8x16_avx512icl)
+int x264_pixel_satd_avg_pre_8x16_avx512icl( int16_t *fenc_pre, pixel *src0, intptr_t stride0, pixel *src1, intptr_t stride1 );
+#define x264_pixel_satd_x3_pre_8x16_avx512icl x264_template(pixel_satd_x3_pre_8x16_avx512icl)
+void x264_pixel_satd_x3_pre_8x16_avx512icl( int16_t *fenc_pre, pixel *pix0, pixel *pix1, pixel *pix2, intptr_t stride, int scores[3] );
+#define x264_pixel_satd_x4_pre_8x16_avx512icl x264_template(pixel_satd_x4_pre_8x16_avx512icl)
+void x264_pixel_satd_x4_pre_8x16_avx512icl( int16_t *fenc_pre, pixel *pix0, pixel *pix1, pixel *pix2, pixel *pix3, intptr_t stride, int scores[4] );
+#define x264_pixel_satd_pre_8x8_avx512icl x264_template(pixel_satd_pre_8x8_avx512icl)
+int x264_pixel_satd_pre_8x8_avx512icl( int16_t *fenc_pre, pixel *pix, intptr_t stride );
+#define x264_pixel_satd_avg_pre_8x8_avx512icl x264_template(pixel_satd_avg_pre_8x8_avx512icl)
+int x264_pixel_satd_avg_pre_8x8_avx512icl( int16_t *fenc_pre, pixel *src0, intptr_t stride0, pixel *src1, intptr_t stride1 );
+#define x264_pixel_satd_x3_pre_8x8_avx512icl x264_template(pixel_satd_x3_pre_8x8_avx512icl)
+void x264_pixel_satd_x3_pre_8x8_avx512icl( int16_t *fenc_pre, pixel *pix0, pixel *pix1, pixel *pix2, intptr_t stride, int scores[3] );
+#define x264_pixel_satd_x4_pre_8x8_avx512icl x264_template(pixel_satd_x4_pre_8x8_avx512icl)
+void x264_pixel_satd_x4_pre_8x8_avx512icl( int16_t *fenc_pre, pixel *pix0, pixel *pix1, pixel *pix2, pixel *pix3, intptr_t stride, int scores[4] );
 
 
 #define DECL_ADS( size, suffix ) \

@@ -1485,6 +1485,10 @@ void x264_pixel_init( uint32_t cpu, x264_pixel_function_t *pixf )
         pixf->satd[PIXEL_8x16] = x264_pixel_satd_8x16_avx512icl;
         pixf->satd[PIXEL_8x8]  = x264_pixel_satd_8x8_avx512icl;
         pixf->intra_satd_x3_8x8c = x264_intra_satd_x3_8x8c_avx512icl;
+        INIT4( satd_pre, _avx512icl );
+        INIT4( satd_x3_pre, _avx512icl );
+        INIT4( satd_x4_pre, _avx512icl );
+        INIT4( satd_avg_pre, _avx512icl );
     }
 #endif
 #endif //HAVE_MMX
