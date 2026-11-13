@@ -4562,6 +4562,94 @@ cglobal pixel_sa8d_8x8, 4,6,8
 
 %if ARCH_X86_64
 ;-----------------------------------------------------------------------------
+; avx512icl 8-bit satd 8x8/8x16, the avx2 layout with:
+; - HADAMARD 1, max in 3 uops: vpblendmw (k1 = 0x5555) and vpshldd give the
+;   pairs of TRANS d unord with the two words of each dword swapped, so the
+;   sum is unchanged;
+; - row pairs [k k | k+4 k+4] from a broadcast and a merge-masked broadcast
+;   (k2 = 0xc) instead of two broadcasts and vpblendd.
+;-----------------------------------------------------------------------------
+INIT_YMM avx512icl
+%macro SATD_ICL_HMAX 3 ; a, b, tmp
+    vpblendmw m%3 {k1}, m%1, m%2
+    vpshldd   m%2, m%1, m%2, 16
+    pmaxsw    m%1, m%3, m%2
+%endmacro
+
+%macro SATD_ICL_8x4 1 ; swap/add
+    HADAMARD4_V 0, 1, 2, 3, 4
+    pabsw     m0, m0
+    pabsw     m2, m2
+    pabsw     m1, m1
+    pabsw     m3, m3
+    SATD_ICL_HMAX 0, 2, 4
+    SATD_ICL_HMAX 1, 3, 5
+%ifidn %1, swap
+    paddw     m6, m0, m1
+%else
+    paddw     m0, m1
+    paddw     m6, m0
+%endif
+%endmacro
+
+%macro SATD_ICL_DUP8 3 ; dst, 2*mem: [%2 %2 | %3 %3]
+    vpbroadcastq m%1, %2
+    vpbroadcastq m%1 {k2}, %3
+%endmacro
+
+; rows k, k+4 (r6/r7 = r0/r2 four rows down), %3/%4 = k*stride1/k*stride2
+%macro SATD_ICL_SUMSUB8 4 ; dst, tmp, 2*offset
+    SATD_ICL_DUP8 %1, [r0+%3], [r6+%3]
+    SATD_ICL_DUP8 %2, [r2+%4], [r7+%4]
+    pmaddubsw m%1, m7
+    pmaddubsw m%2, m7
+    psubw     m%1, m%2
+%endmacro
+
+%macro SATD_ICL_8x8 1 ; swap/add
+    SATD_ICL_SUMSUB8 0, 4, 0, 0
+    SATD_ICL_SUMSUB8 1, 5, r1, r3
+    SATD_ICL_SUMSUB8 2, 4, 2*r1, 2*r3
+    SATD_ICL_SUMSUB8 3, 5, r4, r5
+    SATD_ICL_8x4 %1
+%endmacro
+
+%macro SATD_ICL_START8 0
+    mov      r4d, 0x5555000c
+    kmovd     k2, r4d
+    kshiftrd  k1, k2, 16
+    mova      m7, [hmul_8p]
+    lea       r4, [3*r1]
+    lea       r5, [3*r3]
+    lea       r6, [r0+4*r1]
+    lea       r7, [r2+4*r3]
+%endmacro
+
+%macro SATD_ICL_END 0
+    vextracti128 xm0, m6, 1
+    paddw        xm0, xm6
+    SATD_END_SSE2 xm0
+%endmacro
+
+cglobal pixel_satd_8x8, 4,8,8
+    SATD_ICL_START8
+    SATD_ICL_8x8 swap
+    SATD_ICL_END
+
+cglobal pixel_satd_8x16, 4,8,8
+    SATD_ICL_START8
+    SATD_ICL_8x8 swap
+    lea       r0, [r0+8*r1]
+    lea       r2, [r2+8*r3]
+    lea       r6, [r6+8*r1]
+    lea       r7, [r7+8*r3]
+    SATD_ICL_8x8 add
+    SATD_ICL_END
+INIT_YMM avx2
+%endif
+
+%if ARCH_X86_64
+;-----------------------------------------------------------------------------
 ; void pixel_satd_fenc_pre_16x16( int16_t dst[256], uint8_t *fenc )
 ; void pixel_satd_fenc_pre_16x8( int16_t dst[128], uint8_t *fenc )
 ; void pixel_satd_fenc_pre_8x8( int16_t dst[64], uint8_t *fenc )

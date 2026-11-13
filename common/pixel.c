@@ -1481,6 +1481,8 @@ void x264_pixel_init( uint32_t cpu, x264_pixel_function_t *pixf )
     if( cpu&X264_CPU_AVX512ICL )
     {
         INIT_ADS( _avx512icl );
+        pixf->satd[PIXEL_8x16] = x264_pixel_satd_8x16_avx512icl;
+        pixf->satd[PIXEL_8x8]  = x264_pixel_satd_8x8_avx512icl;
     }
 #endif
 #endif //HAVE_MMX
