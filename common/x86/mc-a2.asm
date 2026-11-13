@@ -84,6 +84,11 @@ tap3: times 4 dw -5,  1
 pw_0xc000: times 8 dw 0xc000
 pw_31: times 8 dw 31
 pd_4: times 4 dd 4
+; target t of a row: idx0weight of entry t + idx1weight of entry t-1 (32: zero)
+mbtree_prop_list_idx0w: dw  0, 2, 4, 6, 8,10,12,14,32,32,32,32,32,32,32,32
+                        dw 16,18,20,22,24,26,28,30,32,32,32,32,32,32,32,32
+mbtree_prop_list_idx1w: dw 32, 1, 3, 5, 7, 9,11,13,15,32,32,32,32,32,32,32
+                        dw 32,17,19,21,23,25,27,29,31,32,32,32,32,32,32,32
 
 SECTION .text
 
@@ -2782,12 +2787,13 @@ cglobal mbtree_propagate_list_internal, 4+2*UNIX64,5+UNIX64,8
 ;                                                  int width, int height, int stride, int list_mask );
 ;-----------------------------------------------------------------------------
 INIT_ZMM avx512
-cglobal mbtree_propagate_list_internal, 5,7,21
+cglobal mbtree_propagate_list_internal, 5,7,24
     mova          xm16, [pw_0xc000]
     vpbroadcastw  xm17, r5m            ; bipred_weight << 9
     vpbroadcastw  ym18, r10m           ; 1 << (list+LOWRES_COST_SHIFT)
     vbroadcasti32x8 m5, [mbtree_prop_list_avx512_shuf]
     vbroadcasti32x8 m6, [pd_0123]
+    mova           m21, m6             ; entry index
     vpord           m6, r6m {1to16}    ; 0 y 1 y 2 y 3 y 4 y 5 y 6 y 7 y
     vbroadcasti128  m7, [pd_8]
     vbroadcasti128  m8, [pw_31]
@@ -2796,11 +2802,15 @@ cglobal mbtree_propagate_list_internal, 5,7,21
     pcmpeqw       ym19, ym19           ; pw_m1
     vpbroadcastw  ym20, r7m            ; width
     psrld          m11, m7, 3          ; pd_1
-    psrld          m12, m8, 16         ; pd_31
+    pxor           m12, m12
     vpbroadcastd   m13, r8m            ; height
     vpbroadcastd   m14, r9m            ; stride
     pslld          m15, m14, 16
     por            m15, m11            ; {1, stride, 1, stride} ...
+    movu           m22, [mbtree_prop_list_idx0w]
+    movu           m23, [mbtree_prop_list_idx1w]
+    mov            r5d, r9m
+    add            r5d, r5d            ; stride in bytes
     lea             r4, [r4+2*r0]      ; lowres_costs
     lea             r3, [r3+2*r0]      ; propagate_amount
     lea             r2, [r2+4*r0]      ; mvs
@@ -2838,44 +2848,40 @@ cglobal mbtree_propagate_list_internal, 5,7,21
     vpaddd          m1 {k6}, m11
     vpcmpud         k1 {k1}, m1, m13, 1 ; mby < height | mby+1 < height
 
-    pmaddwd         m0, m15
-    vpaddd          m0 {k6}, m14        ; idx0 | idx2
+    pmaddwd         m0, m15             ; idx0
     vmovdqu16       m2 {k2}{z}, m2      ; idx01weight | idx23weight
     vptestmd        k1 {k1}, m2, m2     ; mask out offsets with no changes
+    kortestw        k1, k1
+    jz .next
+    psubd           m0, m21             ; idx0 - i, equal for entries with contiguous targets
 
-    ; We're handling dwords, but the offsets are in words so there may be partial overlaps.
-    ; We can work around this by handling dword-aligned and -unaligned offsets separately.
-    vptestmd        k0, m0, m11
-    kandnw          k2, k0, k1          ; dword-aligned offsets
-    kmovw           k3, k2
-    vpgatherdd      m3 {k2}, [r1+2*m0]
-
-    ; If there are conflicts in the offsets we have to handle them before storing the results.
-    ; By creating a permutation index using vplzcntd we can resolve all conflicts in parallel
-    ; in ceil(log2(n)) iterations where n is the largest number of duplicate offsets.
-    vpconflictd     m4, m0
-    vpbroadcastmw2d m1, k1
-    vptestmd        k2, m1, m4
-    ktestw          k2, k2
-    jz .no_conflicts
-    pand            m1, m4              ; mask away unused offsets to avoid false positives
-    vplzcntd        m1, m1
-    pxor            m1, m12             ; lzcnt gives us the distance from the msb, we want it from the lsb
-.conflict_loop:
-    vpermd          m4 {k2}{z}, m1, m2
-    vpermd          m1 {k2}, m1, m1     ; shift the index one step forward
-    paddsw          m2, m4              ; add the weights of conflicting offsets
-    vpcmpd          k2, m1, m12, 2
-    ktestw          k2, k2
-    jnz .conflict_loop
-.no_conflicts:
-    paddsw          m3, m2
-    vpscatterdd [r1+2*m0] {k3}, m3
-    kandw           k1, k0, k1          ; dword-unaligned offsets
-    kmovw           k2, k1
-    vpgatherdd      m1 {k1}, [r1+2*m0]
-    paddsw          m1, m2              ; all conflicts have already been resolved
-    vpscatterdd [r1+2*m0] {k2}, m1
+    ; one pass per distinct idx0 - i, whose targets are 9 contiguous words per row;
+    ; the weights are non-negative, so the order of the saturating adds doesn't matter
+.offset:
+    vpcompressd     m1 {k1}{z}, m0
+    vpbroadcastd    m1, xm1
+    vpcmpeqd        k3 {k1}, m0, m1
+    kandnw          k1, k3, k1
+    vmovd          r6d, xm1
+    vmovdqa32       m3 {k3}{z}, m2
+    mova            m4, m3
+    vpermt2w        m3, m22, m12        ; idx0weight | idx2weight of entry t
+    vpermt2w        m4, m23, m12        ; idx1weight | idx3weight of entry t-1
+    paddsw          m3, m4
+    vptestmw        k2, m3, m3
+    movsxd          r6, r6d
+    lea             r6, [r1+2*r6]
+    vmovdqu16      ym4 {k2}{z}, [r6]
+    paddsw         ym4, ym3
+    vmovdqu16      [r6] {k2}, ym4
+    kshiftrd        k2, k2, 16
+    vextracti32x8  ym3, m3, 1
+    vmovdqu16      ym4 {k2}{z}, [r6+r5]
+    paddsw         ym4, ym3
+    vmovdqu16      [r6+r5] {k2}, ym4
+    kortestw        k1, k1
+    jnz .offset
+.next:
     add             r0, 8
     jl .loop
     RET
