@@ -911,13 +911,8 @@ cglobal pixel_var_16x16, 2,4,7
 %endmacro
 
 %macro VAR_AVX512_CORE_8x8 1 ; accum
-%if HIGH_BIT_DEPTH
     mova            xm2, [r0]
     mova            xm3, [r0+r1]
-%else
-    movq            xm2, [r0]
-    movq            xm3, [r0+r1]
-%endif
     vinserti128     ym2, [r0+2*r1], 1
     vinserti128     ym3, [r0+r2], 1
     lea              r0, [r0+4*r1]
@@ -925,10 +920,6 @@ cglobal pixel_var_16x16, 2,4,7
     vinserti32x4     m3, [r0+r1], 2
     vinserti32x4     m2, [r0+2*r1], 3
     vinserti32x4     m3, [r0+r2], 3
-%if HIGH_BIT_DEPTH == 0
-    punpcklbw        m2, m4
-    punpcklbw        m3, m4
-%endif
     VAR_AVX512_CORE %1
 %endmacro
 
@@ -970,24 +961,15 @@ var_avx512_end:
 %endif
     RET
 
-%if HIGH_BIT_DEPTH == 0 ; 8x8 doesn't benefit from AVX-512 in high bit-depth
-cglobal pixel_var_8x8, 2,3
-    lea             r2, [3*r1]
-    pxor           xm4, xm4
-    VAR_AVX512_CORE_8x8 0
-    jmp var_avx512_end
-%endif
-
+%if HIGH_BIT_DEPTH
 cglobal pixel_var_8x16, 2,3
     FIX_STRIDES     r1
     lea             r2, [3*r1]
-%if HIGH_BIT_DEPTH == 0
-    pxor           xm4, xm4
-%endif
     VAR_AVX512_CORE_8x8 0
     lea             r0, [r0+4*r1]
     VAR_AVX512_CORE_8x8 1
     jmp var_avx512_end
+%endif
 
 ;-----------------------------------------------------------------------------
 ; int pixel_var2_8x8( pixel *fenc, pixel *fdec, int ssd[2] )
@@ -4408,6 +4390,62 @@ HADAMARD_AC_SSE2
 %if ARCH_X86_64
 SA8D_SATD
 %endif
+
+;-----------------------------------------------------------------------------
+; uint64_t pixel_var_8xN( uint8_t *, intptr_t )
+; four 8 pixel rows a ymm: psadbw sums, zero extended pmaddwd squares
+;-----------------------------------------------------------------------------
+%macro VAR_W8_4ROWS_AVX2 1 ; first
+    movq        xm0, [r0]
+    movhps      xm0, [r0+r1]
+    movq        xm1, [r0+r1*2]
+    movhps      xm1, [r0+r2]
+    vinserti128  m0, m0, xm1, 1
+%if %1
+    psadbw       m5, m0, m4
+%else
+    psadbw       m1, m0, m4
+%endif
+    punpcklbw    m2, m0, m4
+    punpckhbw    m0, m4
+    pmaddwd      m2, m2
+    pmaddwd      m0, m0
+%if %1
+    paddd        m6, m2, m0
+%else
+    paddd        m5, m1
+    paddd        m2, m0
+    paddd        m6, m2
+%endif
+%endmacro
+
+%macro VAR_W8_AVX2 1 ; height
+cglobal pixel_var_8x%1, 2,3,7
+    pxor         m4, m4
+    lea          r2, [r1*3]
+    VAR_W8_4ROWS_AVX2 1
+%rep %1/4-1
+    lea          r0, [r0+r1*4]
+    VAR_W8_4ROWS_AVX2 0
+%endrep
+    pshufd       m0, m6, q2301
+    paddd        m6, m0              ; squares, dword pairs
+    vpblendd     m5, m5, m6, 0xaa    ; sum, squares in each qword
+    vextracti128 xm0, m5, 1
+    paddd       xm5, xm0
+    pshufd      xm0, xm5, q1032
+    paddd       xm5, xm0
+%if ARCH_X86_64
+    movq        rax, xm5
+%else
+    movd        eax, xm5
+    pextrd      edx, xm5, 1
+%endif
+    RET
+%endmacro
+
+VAR_W8_AVX2  8
+VAR_W8_AVX2 16
 
 ; 8 pixel rows %3 and %4 as [%3 %3 | %4 %4]
 %macro LOAD_DUP_8x2P_AVX2 4 ; dst, tmp, 2*mem

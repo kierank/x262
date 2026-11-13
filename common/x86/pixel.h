@@ -362,10 +362,11 @@
 #define x264_pixel_var_16x16_avx512 x264_template(pixel_var_16x16_avx512)
 #define x264_pixel_var_16x16_sse2 x264_template(pixel_var_16x16_sse2)
 #define x264_pixel_var_8x16_avx x264_template(pixel_var_8x16_avx)
+#define x264_pixel_var_8x16_avx2 x264_template(pixel_var_8x16_avx2)
 #define x264_pixel_var_8x16_avx512 x264_template(pixel_var_8x16_avx512)
 #define x264_pixel_var_8x16_sse2 x264_template(pixel_var_8x16_sse2)
 #define x264_pixel_var_8x8_avx x264_template(pixel_var_8x8_avx)
-#define x264_pixel_var_8x8_avx512 x264_template(pixel_var_8x8_avx512)
+#define x264_pixel_var_8x8_avx2 x264_template(pixel_var_8x8_avx2)
 #define x264_pixel_var_8x8_sse2 x264_template(pixel_var_8x8_sse2)
 #define DECL_PIXELS( ret, name, suffix, args ) \
     ret x264_pixel_##name##_16x16_##suffix args;\

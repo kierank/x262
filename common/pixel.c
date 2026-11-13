@@ -1411,6 +1411,8 @@ void x264_pixel_init( uint32_t cpu, x264_pixel_function_t *pixf )
         INIT_ADS( _avx2 );
         pixf->sa8d[PIXEL_8x8]  = x264_pixel_sa8d_8x8_avx2;
         pixf->var[PIXEL_16x16] = x264_pixel_var_16x16_avx2;
+        pixf->var[PIXEL_8x16]  = x264_pixel_var_8x16_avx2;
+        pixf->var[PIXEL_8x8]   = x264_pixel_var_8x8_avx2;
         pixf->var2[PIXEL_8x16]  = x264_pixel_var2_8x16_avx2;
         pixf->var2[PIXEL_8x8]   = x264_pixel_var2_8x8_avx2;
         pixf->intra_sad_x3_16x16 = x264_intra_sad_x3_16x16_avx2;
@@ -1457,8 +1459,6 @@ void x264_pixel_init( uint32_t cpu, x264_pixel_function_t *pixf )
         INIT7( satd_x3, _avx512 );
         INIT7( satd_x4, _avx512 );
         pixf->sa8d[PIXEL_8x8] = x264_pixel_sa8d_8x8_avx512;
-        pixf->var[PIXEL_8x8]   = x264_pixel_var_8x8_avx512;
-        pixf->var[PIXEL_8x16]  = x264_pixel_var_8x16_avx512;
         pixf->var2[PIXEL_8x8]  = x264_pixel_var2_8x8_avx512;
         pixf->var2[PIXEL_8x16] = x264_pixel_var2_8x16_avx512;
         if( !(cpu&X264_CPU_SLOW_AVX512) )
