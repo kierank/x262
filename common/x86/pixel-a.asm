@@ -160,6 +160,7 @@ ads_idx_w: dw  0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,15
 ALIGN 32
 dup_hilo_shuf: db 8, 9,10,11,12,13,14,15, 8, 9,10,11,12,13,14,15
                db 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7
+intra_8x8c_dc_shufb: db 0,0,0,0,1,1,1,1,0,0,0,0,1,1,1,1, 2,2,2,2,3,3,3,3,2,2,2,2,3,3,3,3
 
 SECTION .text
 
@@ -4576,7 +4577,7 @@ INIT_YMM avx512icl
     pmaxsw    m%1, m%3, m%2
 %endmacro
 
-%macro SATD_ICL_8x4 1 ; swap/add
+%macro SATD_ICL_8x4 1-2 6 ; swap/add, accumulator
     HADAMARD4_V 0, 1, 2, 3, 4
     pabsw     m0, m0
     pabsw     m2, m2
@@ -4585,10 +4586,10 @@ INIT_YMM avx512icl
     SATD_ICL_HMAX 0, 2, 4
     SATD_ICL_HMAX 1, 3, 5
 %ifidn %1, swap
-    paddw     m6, m0, m1
+    paddw    m%2, m0, m1
 %else
     paddw     m0, m1
-    paddw     m6, m0
+    paddw    m%2, m0
 %endif
 %endmacro
 
@@ -4645,6 +4646,148 @@ cglobal pixel_satd_8x16, 4,8,8
     lea       r7, [r7+8*r3]
     SATD_ICL_8x8 add
     SATD_ICL_END
+INIT_YMM avx2
+%endif
+
+%if ARCH_X86_64
+%macro INTRA_X3_FOLD 1
+    vextracti128 xm4, m%1, 1
+    paddw        xm%1, xm4
+    pmaddwd      xm%1, [pw_1]
+%endmacro
+
+%macro INTRA_X3_LEFT4 2 ; dst gpr, first row
+    movzx         %1, byte [r1+%2*FDEC_STRIDE-1]
+%assign intra_x3_y %2+1
+%rep 3
+    movzx         r4d, byte [r1+intra_x3_y*FDEC_STRIDE-1]
+    add           %1, r4d
+%assign intra_x3_y intra_x3_y+1
+%endrep
+%endmacro
+
+; SATD_8x4_SSE 0, 0, 1, 2, 3, 4, 5, %1 (avx512icl: SATD_ICL_8x4, k1 = 0x5555)
+%macro INTRA_X3_SATD 1 ; accumulator
+%if cpuflag(avx512icl)
+    SATD_ICL_8x4 add, %1
+%else
+    SATD_8x4_SSE 0, 0, 1, 2, 3, 4, 5, %1
+%endif
+%endmacro
+
+%macro INTRA_SATD_X3_8x8C 0
+;-----------------------------------------------------------------------------
+; void intra_satd_x3_8x8c( uint8_t *fenc, uint8_t *fdec, int res[3] ) (DC, H, V)
+; 8 wide layout of pixel_satd_8x8: lanes = rows k, k+4, each row twice
+;-----------------------------------------------------------------------------
+cglobal intra_satd_x3_8x8c, 3,7,16
+    movq          xm0, [r1-FDEC_STRIDE]
+    pxor          xm1, xm1
+    punpcklbw     xm0, xm1
+    pmaddwd       xm0, [pw_1]
+%if cpuflag(avx512icl)
+    pshufd        xm1, xm0, q2301
+    paddd         xm0, xm1                 ; s0 s0 s1 s1
+    movd          r3d, xm0
+    pextrd        r5d, xm0, 2
+    mov           r4d, 0x5555000c
+    kmovd          k2, r4d
+    kshiftrd       k1, k2, 16
+    mov           r4d, 0xffff0000
+    kmovd          k3, r4d
+%else
+    pshufd        xm1, xm0, q2301
+    paddd         xm0, xm1                 ; s0 s0 s1 s1 (top 0-3, top 4-7)
+    movd          r3d, xm0
+    pextrd        r5d, xm0, 2
+%endif
+    INTRA_X3_LEFT4 r6d, 0                  ; s2
+    lea           r3d, [r3+r6+4]
+    shr           r3d, 3                   ; dc0 = (s0 + s2 + 4) >> 3
+    lea           r6d, [r5+2]
+    shr           r6d, 2                   ; dc1 = (s1 + 2) >> 2
+    shl           r6d, 8
+    or            r3d, r6d
+    INTRA_X3_LEFT4 r6d, 4                  ; s3
+    lea           r4d, [r6+2]
+    shr           r4d, 2                   ; dc2 = (s3 + 2) >> 2
+    shl           r4d, 16
+    or            r3d, r4d
+    lea           r4d, [r5+r6+4]
+    shr           r4d, 3                   ; dc3 = (s1 + s3 + 4) >> 3
+    shl           r4d, 24
+    or            r3d, r4d
+    mova           m7, [hmul_8p]
+    movd         xm13, r3d
+    vpbroadcastd  m13, xm13
+    pshufb        m13, [intra_8x8c_dc_shufb]
+    pmaddubsw     m13, m7                  ; DC, first stage
+    vpbroadcastq  m12, [r1-FDEC_STRIDE]
+    pmaddubsw     m12, m7                  ; V, first stage
+%assign intra_x3_k 0
+%rep 4
+    %assign intra_x3_f 8+intra_x3_k
+%if cpuflag(avx512icl)
+    vpbroadcastq   m %+ intra_x3_f, [r0+intra_x3_k*FENC_STRIDE]
+    vpbroadcastq   m %+ intra_x3_f {k2}, [r0+(intra_x3_k+4)*FENC_STRIDE]
+%else
+    movq          xm %+ intra_x3_f, [r0+intra_x3_k*FENC_STRIDE]
+    vinserti128    m %+ intra_x3_f, m %+ intra_x3_f, [r0+(intra_x3_k+4)*FENC_STRIDE], 1
+    punpcklqdq     m %+ intra_x3_f, m %+ intra_x3_f
+%endif
+    pmaddubsw      m %+ intra_x3_f, m7
+%assign intra_x3_k intra_x3_k+1
+%endrep
+    pxor          m14, m14
+    pxor          m15, m15
+    pxor           m6, m6
+    psubw          m0, m8, m13             ; DC
+    psubw          m1, m9, m13
+    psubw          m2, m10, m13
+    psubw          m3, m11, m13
+    INTRA_X3_SATD 14
+%assign intra_x3_k 0
+%rep 4                                     ; H
+    %assign intra_x3_f 8+intra_x3_k
+%if cpuflag(avx512icl)
+    vpbroadcastb   m %+ intra_x3_k, [r1+intra_x3_k*FDEC_STRIDE-1]
+    vpbroadcastb   m %+ intra_x3_k {k3}, [r1+(intra_x3_k+4)*FDEC_STRIDE-1]
+%else
+    vpbroadcastb  xm %+ intra_x3_k, [r1+intra_x3_k*FDEC_STRIDE-1]
+    vpbroadcastb  xm4, [r1+(intra_x3_k+4)*FDEC_STRIDE-1]
+    vinserti128    m %+ intra_x3_k, m %+ intra_x3_k, xm4, 1
+%endif
+    pmaddubsw      m %+ intra_x3_k, m7
+    psubw          m %+ intra_x3_k, m %+ intra_x3_f, m %+ intra_x3_k
+%assign intra_x3_k intra_x3_k+1
+%endrep
+    INTRA_X3_SATD 15
+    psubw          m0, m8, m12             ; V
+    psubw          m1, m9, m12
+    psubw          m2, m10, m12
+    psubw          m3, m11, m12
+    INTRA_X3_SATD 6
+    INTRA_X3_FOLD 14
+    INTRA_X3_FOLD 15
+    INTRA_X3_FOLD 6
+    punpckldq     xm4, xm14, xm15
+    punpckhdq    xm14, xm15
+    paddd        xm14, xm4
+    punpckhdq     xm5, xm6, xm6
+    punpckldq     xm6, xm6
+    paddd         xm6, xm5
+    punpcklqdq    xm4, xm14, xm6
+    punpckhqdq   xm14, xm6
+    paddd        xm14, xm4                 ; DC H V V
+    movq        [r2], xm14
+    pextrd    [r2+8], xm14, 2
+    RET
+%endmacro
+
+INIT_YMM avx2
+INTRA_SATD_X3_8x8C
+INIT_YMM avx512icl
+INTRA_SATD_X3_8x8C
 INIT_YMM avx2
 %endif
 
