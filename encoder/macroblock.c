@@ -862,6 +862,8 @@ static void mb_finish_intra_block_mpeg2( x264_t *h, int idx, int nz, int b_diff 
             memset( h->dct.mpeg2_8x8[idx], 0, 64 * sizeof(dctcoef) );
         }
     }
+    else /* every intra block's AC is written, and quant left this one's levels stale */
+        memset( h->dct.mpeg2_8x8[idx], 0, 64 * sizeof(dctcoef) );
 }
 #endif // HAVE_MPEG2 && !HIGH_BIT_DEPTH
 
