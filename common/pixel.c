@@ -1412,19 +1412,51 @@ void x264_pixel_init( uint32_t cpu, x264_pixel_function_t *pixf )
 
     if( cpu&X264_CPU_AVX512 )
     {
-        INIT8( sad, _avx512 );
-        INIT8_NAME( sad_aligned, sad, _avx512 );
-        INIT7( sad_x3, _avx512 );
-        INIT7( sad_x4, _avx512 );
-        INIT8( satd, _avx512 );
+        INIT2( sad, _avx512 );
+        INIT2_NAME( sad_aligned, sad, _avx512 );
+        pixf->sad[PIXEL_4x8]  = x264_pixel_sad_4x8_avx512;
+        pixf->sad[PIXEL_4x4]  = x264_pixel_sad_4x4_avx512;
+        pixf->sad[PIXEL_4x16] = x264_pixel_sad_4x16_avx512;
+        pixf->sad_aligned[PIXEL_4x8]  = x264_pixel_sad_4x8_avx512;
+        pixf->sad_aligned[PIXEL_4x4]  = x264_pixel_sad_4x4_avx512;
+        pixf->sad_aligned[PIXEL_4x16] = x264_pixel_sad_4x16_avx512;
+        pixf->sad_x3[PIXEL_8x16] = x264_pixel_sad_x3_8x16_avx512;
+        pixf->sad_x3[PIXEL_8x8]  = x264_pixel_sad_x3_8x8_avx512;
+        pixf->sad_x3[PIXEL_8x4]  = x264_pixel_sad_x3_8x4_avx512;
+        pixf->sad_x3[PIXEL_4x8]  = x264_pixel_sad_x3_4x8_avx512;
+        pixf->sad_x3[PIXEL_4x4]  = x264_pixel_sad_x3_4x4_avx512;
+        pixf->sad_x4[PIXEL_8x16] = x264_pixel_sad_x4_8x16_avx512;
+        pixf->sad_x4[PIXEL_8x8]  = x264_pixel_sad_x4_8x8_avx512;
+        pixf->sad_x4[PIXEL_8x4]  = x264_pixel_sad_x4_8x4_avx512;
+        pixf->sad_x4[PIXEL_4x8]  = x264_pixel_sad_x4_4x8_avx512;
+        pixf->sad_x4[PIXEL_4x4]  = x264_pixel_sad_x4_4x4_avx512;
+        pixf->satd[PIXEL_8x16] = x264_pixel_satd_8x16_avx512;
+        pixf->satd[PIXEL_8x4]  = x264_pixel_satd_8x4_avx512;
+        pixf->satd[PIXEL_4x8]  = x264_pixel_satd_4x8_avx512;
+        pixf->satd[PIXEL_4x4]  = x264_pixel_satd_4x4_avx512;
+        pixf->satd[PIXEL_4x16] = x264_pixel_satd_4x16_avx512;
         INIT7( satd_x3, _avx512 );
         INIT7( satd_x4, _avx512 );
         pixf->sa8d[PIXEL_8x8] = x264_pixel_sa8d_8x8_avx512;
         pixf->var[PIXEL_8x8]   = x264_pixel_var_8x8_avx512;
         pixf->var[PIXEL_8x16]  = x264_pixel_var_8x16_avx512;
-        pixf->var[PIXEL_16x16] = x264_pixel_var_16x16_avx512;
         pixf->var2[PIXEL_8x8]  = x264_pixel_var2_8x8_avx512;
         pixf->var2[PIXEL_8x16] = x264_pixel_var2_8x16_avx512;
+        if( !(cpu&X264_CPU_SLOW_AVX512) )
+        {
+            pixf->sad[PIXEL_8x16] = x264_pixel_sad_8x16_avx512;
+            pixf->sad[PIXEL_8x8]  = x264_pixel_sad_8x8_avx512;
+            pixf->sad[PIXEL_8x4]  = x264_pixel_sad_8x4_avx512;
+            pixf->sad_aligned[PIXEL_8x16] = x264_pixel_sad_8x16_avx512;
+            pixf->sad_aligned[PIXEL_8x8]  = x264_pixel_sad_8x8_avx512;
+            pixf->sad_aligned[PIXEL_8x4]  = x264_pixel_sad_8x4_avx512;
+            INIT2( sad_x3, _avx512 );
+            INIT2( sad_x4, _avx512 );
+            pixf->satd[PIXEL_16x16] = x264_pixel_satd_16x16_avx512;
+            pixf->satd[PIXEL_16x8] = x264_pixel_satd_16x8_avx512;
+            pixf->satd[PIXEL_8x8]  = x264_pixel_satd_8x8_avx512;
+            pixf->var[PIXEL_16x16] = x264_pixel_var_16x16_avx512;
+        }
     }
 #endif //HAVE_MMX
 

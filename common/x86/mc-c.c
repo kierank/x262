@@ -1097,13 +1097,16 @@ void x264_mc_init_mmx( uint32_t cpu, x264_mc_functions_t *pf )
 
     if( cpu&X264_CPU_AVX512 )
     {
-        pf->avg[PIXEL_16x16] = x264_pixel_avg_16x16_avx512;
-        pf->avg[PIXEL_16x8]  = x264_pixel_avg_16x8_avx512;
         pf->avg[PIXEL_8x16]  = x264_pixel_avg_8x16_avx512;
         pf->avg[PIXEL_8x8]   = x264_pixel_avg_8x8_avx512;
         pf->avg[PIXEL_8x4]   = x264_pixel_avg_8x4_avx512;
         pf->load_deinterleave_chroma_fdec = x264_load_deinterleave_chroma_fdec_avx512;
-        pf->load_deinterleave_chroma_fenc = x264_load_deinterleave_chroma_fenc_avx512;
+        if( !(cpu&X264_CPU_SLOW_AVX512) )
+        {
+            pf->avg[PIXEL_16x16] = x264_pixel_avg_16x16_avx512;
+            pf->avg[PIXEL_16x8]  = x264_pixel_avg_16x8_avx512;
+            pf->load_deinterleave_chroma_fenc = x264_load_deinterleave_chroma_fenc_avx512;
+        }
     }
 #endif // HIGH_BIT_DEPTH
 
@@ -1131,8 +1134,11 @@ void x264_mc_init_mmx( uint32_t cpu, x264_mc_functions_t *pf )
 
     if( !(cpu&X264_CPU_AVX512) )
         return;
-    pf->memcpy_aligned = x264_memcpy_aligned_avx512;
-    pf->memzero_aligned = x264_memzero_aligned_avx512;
+    if( !(cpu&X264_CPU_SLOW_AVX512) )
+    {
+        pf->memcpy_aligned = x264_memcpy_aligned_avx512;
+        pf->memzero_aligned = x264_memzero_aligned_avx512;
+    }
     pf->plane_copy = x264_plane_copy_avx512;
     pf->plane_copy_swap = x264_plane_copy_swap_avx512;
     pf->mbtree_propagate_cost = x264_mbtree_propagate_cost_avx512;
