@@ -87,6 +87,10 @@ CONST_DEC  w1_plus_w5,   W1sh2,    +W5sh2
 CONST_DEC  w5_min_w1,    W5sh2,    -W1sh2
 CONST_DEC  w5_plus_w7,   W5sh2,    +W7sh2
 CONST_DEC  w7_min_w5,    W7sh2,    -W5sh2
+; negated for IDCT_1D_VNNI, which adds where IDCT_1D_PMADDWD subtracts
+CONST_DEC  w4_plus_w2_neg, -W4sh2_lo, -W2sh2
+CONST_DEC  w4_min_w2_neg,  -W4sh2_lo, +W2sh2
+CONST_DEC  w1_plus_w5_neg, -W1sh2,    -W5sh2
 
 ; interleave data while maintaining source
 ; %1=type, %2=dstlo, %3=dsthi, %4=src, %5=interleave
@@ -113,7 +117,97 @@ CONST_DEC  w7_min_w5,    W7sh2,    -W5sh2
 
 ; %1 = initial bias ("" if nop)
 ; %2 = number of bits to shift at the end
-%macro IDCT_1D 2
+; same as IDCT_1D_PMADDWD, with a0 in m10/m12 until stored
+%macro IDCT_1D_VNNI 2
+%ifnstr %1
+    paddw       m10, [%1]
+%endif
+    SBUTTERFLY3 wd,  0,  1, 10,  8 ; { row[0], row[2] }[0-3]/[4-7]
+    SBUTTERFLY3 wd,  8,  9, 13, 12 ; { row[4], row[6] }[0-3]/[4-7]
+%ifstr %1
+    mova        m11, [pd_round_ %+ %2]
+    mova        m2,  m11
+    mova        m3,  m11
+    mova        m4,  m11
+    mova        m5,  m11
+    mova        m6,  m11
+    mova        m7,  m11
+    mova        m10, m11
+    mova        m12, m11
+    vpdpwssd    m2,  m0, [w4_plus_w6]
+    vpdpwssd    m3,  m1, [w4_plus_w6]
+    vpdpwssd    m4,  m0, [w4_min_w6]
+    vpdpwssd    m5,  m1, [w4_min_w6]
+    vpdpwssd    m6,  m0, [w4_min_w2]
+    vpdpwssd    m7,  m1, [w4_min_w2]
+    vpdpwssd    m10, m0, [w4_plus_w2]
+    vpdpwssd    m12, m1, [w4_plus_w2]
+%else
+    pmaddwd     m2,  m0, [w4_plus_w6]
+    pmaddwd     m3,  m1, [w4_plus_w6]
+    pmaddwd     m4,  m0, [w4_min_w6]
+    pmaddwd     m5,  m1, [w4_min_w6]
+    pmaddwd     m6,  m0, [w4_min_w2]
+    pmaddwd     m7,  m1, [w4_min_w2]
+    pmaddwd     m10, m0, [w4_plus_w2]
+    pmaddwd     m12, m1, [w4_plus_w2]
+%endif
+    vpdpwssd    m10, m8, [w4_plus_w6]      ; a0[0-3]
+    vpdpwssd    m12, m9, [w4_plus_w6]      ; a0[4-7]
+    vpdpwssd    m6,  m8, [w4_min_w6]       ; a3[0-3]
+    vpdpwssd    m7,  m9, [w4_min_w6]       ; a3[4-7]
+    vpdpwssd    m4,  m8, [w4_min_w2_neg]   ; a2[0-3]
+    vpdpwssd    m5,  m9, [w4_min_w2_neg]   ; a2[4-7]
+    vpdpwssd    m2,  m8, [w4_plus_w2_neg]  ; a1[0-3]
+    vpdpwssd    m3,  m9, [w4_plus_w2_neg]  ; a1[4-7]
+
+    mova   [blockq+0*mmsize], m10
+    mova   [blockq+2*mmsize], m2
+    mova   [blockq+4*mmsize], m4
+    mova   [blockq+6*mmsize], m6
+    mova        m10,[blockq+1*mmsize]  ; { row[1] }[0-7]
+    mova        m8, [blockq+3*mmsize]  ; { row[3] }[0-7]
+    mova        m13,[blockq+5*mmsize]  ; { row[5] }[0-7]
+    mova        m11,[blockq+7*mmsize]  ; { row[7] }[0-7]
+    mova   [blockq+1*mmsize], m12
+    mova   [blockq+3*mmsize], m3
+    mova   [blockq+5*mmsize], m5
+    mova   [blockq+7*mmsize], m7
+
+    SBUTTERFLY3 wd,  0,  1, 10, 8  ; { row[1], row[3] }[0-3]/[4-7]
+    SBUTTERFLY3 wd,  8,  9, 13, 11 ; { row[5], row[7] }[0-3]/[4-7]
+    pmaddwd     m2,  m0, [w3_min_w7]
+    pmaddwd     m3,  m1, [w3_min_w7]
+    pmaddwd     m4,  m0, [w5_min_w1]
+    pmaddwd     m5,  m1, [w5_min_w1]
+    pmaddwd     m6,  m0, [w7_min_w5]
+    pmaddwd     m7,  m1, [w7_min_w5]
+    pmaddwd     m0, [w1_plus_w3]
+    pmaddwd     m1, [w1_plus_w3]
+    vpdpwssd    m2,  m8, [w1_plus_w5_neg]  ; b1[0-3]
+    vpdpwssd    m3,  m9, [w1_plus_w5_neg]  ; b1[4-7]
+    vpdpwssd    m0,  m8, [w5_plus_w7]      ; b0[0-3]
+    vpdpwssd    m1,  m9, [w5_plus_w7]      ; b0[4-7]
+    vpdpwssd    m4,  m8, [w7_plus_w3]      ; b2[0-3]
+    vpdpwssd    m5,  m9, [w7_plus_w3]      ; b2[4-7]
+    vpdpwssd    m6,  m8, [w3_min_w1]       ; b3[0-3]
+    vpdpwssd    m7,  m9, [w3_min_w1]       ; b3[4-7]
+
+    mova        m8, [blockq+0*mmsize]  ; a0[0-3]
+    mova        m9, [blockq+1*mmsize]  ; a0[4-7]
+    SUMSUB_SHPK m8,  m9,  m10, m11, m0,  m1,  %2
+    mova        m0, [blockq+2*mmsize]  ; a1[0-3]
+    mova        m1, [blockq+3*mmsize]  ; a1[4-7]
+    SUMSUB_SHPK m0,  m1,  m9,  m11, m2,  m3,  %2
+    mova        m1, [blockq+4*mmsize]  ; a2[0-3]
+    mova        m2, [blockq+5*mmsize]  ; a2[4-7]
+    SUMSUB_SHPK m1,  m2,  m11, m3,  m4,  m5,  %2
+    mova        m2, [blockq+6*mmsize]  ; a3[0-3]
+    mova        m3, [blockq+7*mmsize]  ; a3[4-7]
+    SUMSUB_SHPK m2,  m3,  m4,  m5,  m6,  m7,  %2
+%endmacro
+
+%macro IDCT_1D_PMADDWD 2
 %ifstr %1
     mova        m11, [pd_round_ %+ %2]
 %else
@@ -214,6 +308,14 @@ CONST_DEC  w7_min_w5,    W7sh2,    -W5sh2
     mova        m2, [blockq+6*mmsize]  ; a3[0-3]
     mova        m3, [blockq+7*mmsize]  ; a3[4-7]
     SUMSUB_SHPK m2,  m3,  m4,  m5,  m6,  m7,  %2
+%endmacro
+
+%macro IDCT_1D 2
+%if cpuflag(avxvnni)
+    IDCT_1D_VNNI %1, %2
+%else
+    IDCT_1D_PMADDWD %1, %2
+%endif
 %endmacro
 
 ; %1 = row shift, %2 = row bias macro, %3 = column shift, %4 = column bias macro
@@ -398,6 +500,8 @@ INIT_XMM sse4
 ADD8X8_IDCT_MPEG2
 INIT_XMM avx
 ADD8X8_IDCT_MPEG2
+INIT_XMM avxvnni
+ADD8X8_IDCT_MPEG2
 
 ; Load one pixel row of both blocks (second at column +%4) into lanes, widen to
 ; words and add into row register m%1 with saturation. m5/m6 are scratch. The
@@ -486,6 +590,9 @@ cglobal %1, 3, 5, 16, 0-(8*mmsize), pixels, stride, block, stride3, base3
 %endmacro
 
 INIT_YMM avx2
+ADD8X8_IDCT_MPEG2_X2 add8x8_idct_mpeg2_x2, 8
+ADD8X8_IDCT_MPEG2_X2 add8x8_idct_mpeg2_x2_chroma, 16
+INIT_YMM avxvnni
 ADD8X8_IDCT_MPEG2_X2 add8x8_idct_mpeg2_x2, 8
 ADD8X8_IDCT_MPEG2_X2 add8x8_idct_mpeg2_x2_chroma, 16
 
@@ -603,6 +710,18 @@ ADD8X8_IDCT_MPEG2_X2 add8x8_idct_mpeg2_x2_chroma, 16
     psubsw     m2, m0
     punpckldq  m1, m2
     pshufd     m2, m1, 78
+%if cpuflag(avxvnni)
+    mova       m8, m6
+    mova       m9, m6
+    vpdpwssd   m8, m2, m3
+    vpdpwssd   m9, m1, m4
+    vpdpwssd   m8, m1, m7
+    vpdpwssd   m9, m2, m5
+    psrad      m8, SHIFT_FRW_ROW
+    psrad      m9, SHIFT_FRW_ROW
+    packssdw   m9, m8
+    mova       [outq + %1], m9
+%else
     pmaddwd    m3, m2
     pmaddwd    m7, m1
     pmaddwd    m2, m5
@@ -615,6 +734,7 @@ ADD8X8_IDCT_MPEG2_X2 add8x8_idct_mpeg2_x2_chroma, 16
     psrad      m1, SHIFT_FRW_ROW
     packssdw   m1, m3
     mova       [outq + %1], m1
+%endif
 %endmacro
 
 ;-----------------------------------------------------------------------------
@@ -756,7 +876,13 @@ FDCT_MPEG2_XN 1, field
 INIT_XMM avx
 FDCT_MPEG2_XN 1
 FDCT_MPEG2_XN 1, field
+INIT_XMM avxvnni
+FDCT_MPEG2_XN 1
+FDCT_MPEG2_XN 1, field
 INIT_YMM avx2
+FDCT_MPEG2_XN 2
+FDCT_MPEG2_XN 2, chroma
+INIT_YMM avxvnni
 FDCT_MPEG2_XN 2
 FDCT_MPEG2_XN 2, chroma
 INIT_ZMM avx512

@@ -799,6 +799,7 @@ static int name##_field( pixel *p_dst, dctcoef dct[64] )\
 ADD8X8_IDCT_MPEG2_ASM( add8x8_idct_mpeg2_sse2, x264_add8x8_idct_mpeg2_sse2 )
 ADD8X8_IDCT_MPEG2_ASM( add8x8_idct_mpeg2_sse4, x264_add8x8_idct_mpeg2_sse4 )
 ADD8X8_IDCT_MPEG2_ASM( add8x8_idct_mpeg2_avx,  x264_add8x8_idct_mpeg2_avx )
+ADD8X8_IDCT_MPEG2_ASM( add8x8_idct_mpeg2_avxvnni, x264_add8x8_idct_mpeg2_avxvnni )
 #endif
 
 /* Two-block IDCT pairs, mirroring the forward-DCT _x2: +8 for a horizontally
@@ -826,6 +827,14 @@ static int add8x8_idct_x2_mpeg2_avx2( pixel *p_dst, dctcoef dct[2][64] )
 static int add8x8_idct_x2_chroma_mpeg2_avx2( pixel *p_dst, dctcoef dct[2][64] )
 {
     return x264_add8x8_idct_mpeg2_x2_chroma_avx2( p_dst, FDEC_STRIDE, dct );
+}
+static int add8x8_idct_x2_mpeg2_avxvnni( pixel *p_dst, dctcoef dct[2][64] )
+{
+    return x264_add8x8_idct_mpeg2_x2_avxvnni( p_dst, FDEC_STRIDE, dct );
+}
+static int add8x8_idct_x2_chroma_mpeg2_avxvnni( pixel *p_dst, dctcoef dct[2][64] )
+{
+    return x264_add8x8_idct_mpeg2_x2_chroma_avxvnni( p_dst, FDEC_STRIDE, dct );
 }
 #endif
 
@@ -891,6 +900,11 @@ static void sub16x16_dct_mpeg2_avx2( dctcoef dct[4][64], pixel *pix1, pixel *pix
 {
     x264_fdct_mpeg2_x2_avx2( (void*)dct[0], &pix1[0], &pix2[0] );
     x264_fdct_mpeg2_x2_avx2( (void*)dct[2], &pix1[8*FENC_STRIDE], &pix2[8*FDEC_STRIDE] );
+}
+static void sub16x16_dct_mpeg2_avxvnni( dctcoef dct[4][64], pixel *pix1, pixel *pix2 )
+{
+    x264_fdct_mpeg2_x2_avxvnni( (void*)dct[0], &pix1[0], &pix2[0] );
+    x264_fdct_mpeg2_x2_avxvnni( (void*)dct[2], &pix1[8*FENC_STRIDE], &pix2[8*FDEC_STRIDE] );
 }
 static void sub16x16_dct_mpeg2_avx512( dctcoef dct[4][64], pixel *pix1, pixel *pix2 )
 {
@@ -1257,6 +1271,22 @@ void x264_dct_init( uint32_t cpu, x264_dct_function_t *dctf, int b_mpeg2 )
             dctf->add8x8_idct8_x2        = add8x8_idct_x2_mpeg2_avx2;
             dctf->add8x8_idct8_x2_chroma = add8x8_idct_x2_chroma_mpeg2_avx2;
             dctf->sub16x16_dct8 = sub16x16_dct_mpeg2_avx2;
+        }
+        if( cpu&X264_CPU_AVXVNNI )
+        {
+            dctf->sub8x8_dct8        = x264_sub8x8_dct8_mpeg2_avxvnni;
+            dctf->sub8x8_dct8_field  = x264_sub8x8_dct8_field_mpeg2_avxvnni;
+            dctf->sub8x8_dct8_x2        = x264_fdct_mpeg2_x2_avxvnni;
+            dctf->sub8x8_dct8_x2_chroma = x264_fdct_mpeg2_x2_chroma_avxvnni;
+            dctf->sub16x16_dct8 = sub16x16_dct_mpeg2_avxvnni;
+        }
+        if( (cpu&X264_CPU_AVXVNNI) && !(cpu&X264_CPU_AVX512ICL) )
+        {
+            dctf->add8x8_idct8       = add8x8_idct_mpeg2_avxvnni;
+            dctf->add8x8_idct8_frame = add8x8_idct_mpeg2_avxvnni_frame;
+            dctf->add8x8_idct8_field = add8x8_idct_mpeg2_avxvnni_field;
+            dctf->add8x8_idct8_x2        = add8x8_idct_x2_mpeg2_avxvnni;
+            dctf->add8x8_idct8_x2_chroma = add8x8_idct_x2_chroma_mpeg2_avxvnni;
         }
         if( (cpu&X264_CPU_AVX512) && !(cpu&X264_CPU_SLOW_AVX512) )
             dctf->sub16x16_dct8 = sub16x16_dct_mpeg2_avx512;

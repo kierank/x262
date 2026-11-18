@@ -237,6 +237,12 @@ int x264_add8x8_idct_mpeg2_avx ( uint8_t *pixels, intptr_t stride, int16_t block
 int x264_add8x8_idct_mpeg2_x2_avx2( uint8_t *pixels, intptr_t stride, int16_t block[2][64] );
 #define x264_add8x8_idct_mpeg2_x2_chroma_avx2 x264_template(add8x8_idct_mpeg2_x2_chroma_avx2)
 int x264_add8x8_idct_mpeg2_x2_chroma_avx2( uint8_t *pixels, intptr_t stride, int16_t block[2][64] );
+#define x264_add8x8_idct_mpeg2_avxvnni x264_template(add8x8_idct_mpeg2_avxvnni)
+int x264_add8x8_idct_mpeg2_avxvnni( uint8_t *pixels, intptr_t stride, int16_t block[64] );
+#define x264_add8x8_idct_mpeg2_x2_avxvnni x264_template(add8x8_idct_mpeg2_x2_avxvnni)
+int x264_add8x8_idct_mpeg2_x2_avxvnni( uint8_t *pixels, intptr_t stride, int16_t block[2][64] );
+#define x264_add8x8_idct_mpeg2_x2_chroma_avxvnni x264_template(add8x8_idct_mpeg2_x2_chroma_avxvnni)
+int x264_add8x8_idct_mpeg2_x2_chroma_avxvnni( uint8_t *pixels, intptr_t stride, int16_t block[2][64] );
 #define x264_sub8x8_dct8_mpeg2_sse2 x264_template(sub8x8_dct8_mpeg2_sse2)
 void x264_sub8x8_dct8_mpeg2_sse2       ( int16_t dct[64], uint8_t *pix1, uint8_t *pix2 );
 #define x264_sub8x8_dct8_field_mpeg2_sse2 x264_template(sub8x8_dct8_field_mpeg2_sse2)
@@ -249,6 +255,14 @@ void x264_sub8x8_dct8_field_mpeg2_avx  ( int16_t dct[64], uint8_t *pix1, uint8_t
 void x264_fdct_mpeg2_x2_avx2  ( int16_t dct[2][64], uint8_t *pix1, uint8_t *pix2 );
 #define x264_fdct_mpeg2_x2_chroma_avx2 x264_template(fdct_mpeg2_x2_chroma_avx2)
 void x264_fdct_mpeg2_x2_chroma_avx2( int16_t dct[2][64], uint8_t *pix1, uint8_t *pix2 );
+#define x264_sub8x8_dct8_mpeg2_avxvnni x264_template(sub8x8_dct8_mpeg2_avxvnni)
+void x264_sub8x8_dct8_mpeg2_avxvnni    ( int16_t dct[64], uint8_t *pix1, uint8_t *pix2 );
+#define x264_sub8x8_dct8_field_mpeg2_avxvnni x264_template(sub8x8_dct8_field_mpeg2_avxvnni)
+void x264_sub8x8_dct8_field_mpeg2_avxvnni( int16_t dct[64], uint8_t *pix1, uint8_t *pix2 );
+#define x264_fdct_mpeg2_x2_avxvnni x264_template(fdct_mpeg2_x2_avxvnni)
+void x264_fdct_mpeg2_x2_avxvnni( int16_t dct[2][64], uint8_t *pix1, uint8_t *pix2 );
+#define x264_fdct_mpeg2_x2_chroma_avxvnni x264_template(fdct_mpeg2_x2_chroma_avxvnni)
+void x264_fdct_mpeg2_x2_chroma_avxvnni( int16_t dct[2][64], uint8_t *pix1, uint8_t *pix2 );
 #define x264_fdct_mpeg2_x4_avx512 x264_template(fdct_mpeg2_x4_avx512)
 void x264_fdct_mpeg2_x4_avx512( int16_t dct[4][64], uint8_t *pix1, uint8_t *pix2 );
 #endif
