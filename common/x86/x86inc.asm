@@ -1991,3 +1991,43 @@ EVEX_INSTR vrcpps,         vrcp14ps,   1 ; EVEX versions have higher precision
 EVEX_INSTR vrcpss,         vrcp14ss,   1
 EVEX_INSTR vrsqrtps,       vrsqrt14ps, 1
 EVEX_INSTR vrsqrtss,       vrsqrt14ss, 1
+
+; Use the VEX encoding of VNNI instructions in avxvnni functions, since nasm
+; defaults to EVEX. avx512icl doesn't imply AVX-VNNI, so those keep EVEX.
+%macro VNNI_INSTR 1
+    %macro %1 3-4 %1
+        %assign %%evex_required 0
+        %ifnum regnumof%1
+            %if regnumof%1 >= 16 || sizeof%1 > 32
+                %assign %%evex_required 1
+            %endif
+        %endif
+        %ifnum regnumof%2
+            %if regnumof%2 >= 16 || sizeof%2 > 32
+                %assign %%evex_required 1
+            %endif
+        %endif
+        %ifnum regnumof%3
+            %if regnumof%3 >= 16 || sizeof%3 > 32
+                %assign %%evex_required 1
+            %endif
+        %endif
+        %if cpuflag(avxvnni) && %%evex_required == 0
+            %ifdef __NASM_VERSION_ID__
+                %if __NASM_VERSION_ID__ < 0x03010000
+                    %error the VEX encoding of ``%4'' requires nasm 3.01 or newer
+                %endif
+            %endif
+            {vex} %4 %1, %2, %3
+        %elif cpuflag(avx512icl)
+            %4 %1, %2, %3
+        %else
+            %error ``%4'' needs an avxvnni or avx512icl function: current_function
+        %endif
+    %endmacro
+%endmacro
+
+VNNI_INSTR vpdpbusd
+VNNI_INSTR vpdpbusds
+VNNI_INSTR vpdpwssd
+VNNI_INSTR vpdpwssds
