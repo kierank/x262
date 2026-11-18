@@ -47,7 +47,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 \
-            nasm mingw-w64-tools pkg-config \
+            mingw-w64-tools pkg-config \
             autoconf automake libtool \
             meson ninja-build \
             libz-mingw-w64-dev \
@@ -55,6 +55,16 @@ jobs:
           # binfmt-support provides update-binfmts; register so a Windows .exe runs
           # transparently (needed for the fprofiled PGO pass under Wine).
           sudo update-binfmts --import wine
+
+      # The VEX encoding of the VNNI instructions (the avxvnni functions) needs
+      # nasm 3.01, and the distro nasm on ubuntu-latest is older.
+      - name: Build nasm
+        run: |
+          curl -fLo nasm-3.01.tar.xz https://www.nasm.us/pub/nasm/releasebuilds/3.01/nasm-3.01.tar.xz
+          echo "b7324cbe86e767b65f26f467ed8b12ad80e124e3ccb89076855c98e43a9eddd4  nasm-3.01.tar.xz" | sha256sum -c -
+          tar xJf nasm-3.01.tar.xz
+          (cd nasm-3.01 && ./configure && make -j"$(nproc)" nasm && sudo install -m755 nasm /usr/local/bin/nasm)
+          nasm -v
 
       - name: Verify cross toolchain and Wine
         run: |
