@@ -4448,6 +4448,91 @@ cglobal pixel_var_8x%1, 2,3,7
 VAR_W8_AVX2  8
 VAR_W8_AVX2 16
 
+;-----------------------------------------------------------------------------
+; uint64_t pixel_var_WxH( uint8_t *, intptr_t )
+; x*x = x*(x-128) + 128*x: vpdpbusd takes x-128 as the signed byte x^0x80
+;-----------------------------------------------------------------------------
+%macro VAR_VNNI_ACC 1 ; first; m0 = 32 pixels, m3 = 0, m4 = 0x80 bytes
+%if %1
+    psadbw       m5, m0, m3
+    pxor         m6, m6
+%else
+    psadbw       m1, m0, m3
+    paddd        m5, m1
+%endif
+    pxor         m2, m0, m4
+    vpdpbusd     m6, m0, m2
+%endmacro
+
+%macro VAR_VNNI 2 ; width, height
+cglobal pixel_var_%1x%2, 2,3,7
+    mov         r2d, 0x80808080
+%if cpuflag(avx512)
+    vpbroadcastd m4, r2d
+%else
+    movd        xm4, r2d
+    vpbroadcastd m4, xm4
+%endif
+    pxor         m3, m3
+%assign %%i 0
+%if %1 == 16
+%rep %2/2
+    movu        xm0, [r0]
+    vinserti128  m0, m0, [r0+r1], 1
+    VAR_VNNI_ACC %%i == 0
+%assign %%i %%i+1
+%if %%i < %2/2
+    lea          r0, [r0+r1*2]
+%endif
+%endrep
+%else
+    lea          r2, [r1*3]
+%rep %2/4
+    movq        xm0, [r0]
+    movhps      xm0, [r0+r1]
+    movq        xm1, [r0+r1*2]
+    movhps      xm1, [r0+r2]
+    vinserti128  m0, m0, xm1, 1
+    VAR_VNNI_ACC %%i == 0
+%assign %%i %%i+1
+%if %%i < %2/4
+    lea          r0, [r0+r1*4]
+%endif
+%endrep
+%endif
+    psllq        m0, m5, 39          ; 128*sum into the squares
+    paddd        m6, m0
+    pshufd       m0, m6, q2301
+    paddd        m6, m0
+%if cpuflag(avx512)
+    psllq        m6, 32
+    paddd        m5, m6
+%else
+    vpblendd     m5, m5, m6, 0xaa
+%endif
+    vextracti128 xm0, m5, 1
+    paddd       xm5, xm0
+    pshufd      xm0, xm5, q1032
+    paddd       xm5, xm0
+%if ARCH_X86_64
+    movq        rax, xm5
+%else
+    movd        eax, xm5
+    pextrd      edx, xm5, 1
+%endif
+    RET
+%endmacro
+
+INIT_YMM avxvnni
+VAR_VNNI  8,  8
+VAR_VNNI  8, 16
+VAR_VNNI 16, 16
+INIT_YMM avx512icl
+VAR_VNNI  8,  8
+VAR_VNNI  8, 16
+VAR_VNNI 16, 16
+INIT_YMM avx2
+
 ; 8 pixel rows %3 and %4 as [%3 %3 | %4 %4]
 %macro LOAD_DUP_8x2P_AVX2 4 ; dst, tmp, 2*mem
 %if cpuflag(avx512icl)

@@ -1482,6 +1482,9 @@ void x264_pixel_init( uint32_t cpu, x264_pixel_function_t *pixf )
     if( cpu&X264_CPU_AVX512ICL )
     {
         INIT_ADS( _avx512icl );
+        pixf->var[PIXEL_16x16] = x264_pixel_var_16x16_avx512icl;
+        pixf->var[PIXEL_8x16]  = x264_pixel_var_8x16_avx512icl;
+        pixf->var[PIXEL_8x8]   = x264_pixel_var_8x8_avx512icl;
         pixf->satd[PIXEL_8x16] = x264_pixel_satd_8x16_avx512icl;
         pixf->satd[PIXEL_8x8]  = x264_pixel_satd_8x8_avx512icl;
         pixf->intra_satd_x3_8x8c = x264_intra_satd_x3_8x8c_avx512icl;
@@ -1491,6 +1494,12 @@ void x264_pixel_init( uint32_t cpu, x264_pixel_function_t *pixf )
         INIT4( satd_avg_pre, _avx512icl );
     }
 #endif
+    if( cpu&X264_CPU_AVXVNNI )
+    {
+        pixf->var[PIXEL_16x16] = x264_pixel_var_16x16_avxvnni;
+        pixf->var[PIXEL_8x16]  = x264_pixel_var_8x16_avxvnni;
+        pixf->var[PIXEL_8x8]   = x264_pixel_var_8x8_avxvnni;
+    }
 #endif //HAVE_MMX
 
 #if HAVE_ARMV6
