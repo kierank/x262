@@ -90,6 +90,14 @@ mbtree_prop_list_idx0w: dw  0, 2, 4, 6, 8,10,12,14,32,32,32,32,32,32,32,32
 mbtree_prop_list_idx1w: dw 32, 1, 3, 5, 7, 9,11,13,15,32,32,32,32,32,32,32
                         dw 32,17,19,21,23,25,27,29,31,32,32,32,32,32,32,32
 
+ALIGN 32
+mbtree_strip_pd0to7: dd 0,1,2,3,4,5,6,7
+mbtree_strip_pd3:  times 8 dd 3
+mbtree_strip_pd6:  times 8 dd 6
+mbtree_strip_pdm2: times 8 dd -2
+mbtree_strip_pdfb: times 8 dd 0x103 ; rows 0-1 (the offset-0 padding cell) | direct path
+mbtree_strip_c000: times 16 dw 0xc000
+
 SECTION .text
 
 cextern pb_0
@@ -2779,6 +2787,214 @@ cglobal mbtree_propagate_list_internal, 4+2*UNIX64,5+UNIX64,8
     add            r4, 8
     jl .loop
     RET
+
+%if ARCH_X86_64
+;-----------------------------------------------------------------------------
+; int mbtree_propagate_list_strip_internal( int16_t (*mvs)[2], int16_t *propagate_amount, uint16_t *lowres_costs,
+;                                           int32_t *output, int bipred_weight, int list, int len, int width )
+;-----------------------------------------------------------------------------
+; avx2: mbtree_propagate_list_internal's weights, widened, for the strip wrapper (x86/mc-c.c). Per 8 entries
+; (160 bytes): the dword strip offsets from row mb_y-3 column width, then the idx0..3 weights as
+; dwords. Unused list: weights 0, dy 0. Columns clamp to -2 .. width. |dy| > 3: offset 0 (that
+; padding cell, whose rows 0-1 then count as touched) and the direct path in C. Returns the rows
+; touched (bit k: row mb_y-3+k) | 0x100 if any entry needs the direct path. 3 = MBTREE_STRIP_DY.
+; m6 = {i, 0} dwords, m8 = pd_8, m9 = pw_31, m10 = pw_32, m11 = pw_1024, m12 = pd_3,
+; m13 = width, m14 = strip stride, m15 = rows touched; [rsp] = list bit, [rsp+32] = bipred_weight << 9
+%macro PROPAGATE_STRIP_OFFSETS 2 ; {x, y} dwords of 8 entries, output offset; m3 = used dwords
+    psraw          m2, %1, 5
+    paddw          m2, m6              ; {mbx, dy}
+    paddd          m6, m8
+    psrad          m4, m2, 16
+    pand           m4, m3              ; dy, 0 when unused
+    pslld          m2, 16
+    psrad          m2, 16              ; mbx
+    pmaxsd         m2, [mbtree_strip_pdm2]
+    pminsd         m2, m13             ; -2 .. width: both columns of a clamped entry are padding
+    psubd          m2, m13
+    paddd          m4, m12             ; t = dy+3
+    pmaddwd        m3, m4, m14         ; t*stride (the high word of t is 0 for 0 <= t <= 6)
+    paddd          m3, m2
+    pminud         m2, m4, [mbtree_strip_pd6]
+    pcmpeqd        m2, m4              ; 0 <= t <= 6
+    pand           m3, m2
+    mova    [r3+%2], m3
+    vpsllvd        m3, m12, m4         ; 3 << t
+    pand           m3, m2
+    pandn          m2, [mbtree_strip_pdfb] ; 0x103 for |dy| > 3 (an unused entry has t = 3)
+    por           m15, m3
+    por           m15, m2
+%endmacro
+
+%macro PROPAGATE_STRIP_PASS 1 ; entries
+%if %1 == 16
+    %define %%m(x) m %+ x
+    %assign %%hi 160
+%else
+    %define %%m(x) xm %+ x
+    %assign %%hi 16
+%endif
+    movu      %%m(4), [r1+r4*2]
+    movu      %%m(1), [r2+r4*2]
+    pand      %%m(7), %%m(1), [rsp]
+    pcmpeqw   %%m(7), [rsp]           ; used
+    pand      %%m(1), [mbtree_strip_c000]
+    pcmpeqw   %%m(1), [mbtree_strip_c000]
+    pmulhrsw  %%m(5), %%m(4), [rsp+32] ; propagate_amount = (propagate_amount * bipred_weight + 32) >> 6
+    pblendvb  %%m(5), %%m(4), %%m(5), %%m(1) ; if( lists_used == 3 )
+    pand      %%m(5), %%m(7)          ; 0 when unused
+    movu      m0, [r0+r4*4]           ; x,y
+    vpmovsxwd m3, xm7
+    PROPAGATE_STRIP_OFFSETS m0, 0
+%if %1 == 16
+    vpermq    m5, m5, q3120
+    movu      m1, [r0+r4*4+32]
+    vextracti128 xm3, m7, 1
+    vpmovsxwd m3, xm3
+    PROPAGATE_STRIP_OFFSETS m1, 160
+%else
+    vextracti128 xm1, m0, 1
+%endif
+    pand      %%m(0), %%m(9)          ; x &= 31
+    pand      %%m(1), %%m(9)          ; y &= 31
+    packuswb  %%m(0), %%m(1)
+    psrlw     %%m(1), %%m(0), 3
+    pand      %%m(0), %%m(9)          ; x
+    pandn     %%m(1), %%m(9), %%m(1)  ; y premultiplied by (1<<5) for later use of pmulhrsw
+    psubw     %%m(3), %%m(10), %%m(0) ; 32 - x
+    psubw     %%m(4), %%m(11), %%m(1) ; (32 - y) << 5
+    pmullw    %%m(2), %%m(3), %%m(4)  ; idx0weight = (32-y)*(32-x) << 5
+    pmullw    %%m(4), %%m(0)          ; idx1weight = (32-y)*x << 5
+    pmullw    %%m(0), %%m(1)          ; idx3weight = y*x << 5
+    pmullw    %%m(1), %%m(3)          ; idx2weight = y*(32-x) << 5
+    pmulhrsw  %%m(3), %%m(2), %%m(5)  ; idx0weight * propagate_amount + 512 >> 10
+    psignw    %%m(2), %%m(3), %%m(2)  ; correct potential overflow in the idx0 input to pmulhrsw
+    pmulhrsw  %%m(4), %%m(5)
+    pmulhrsw  %%m(1), %%m(5)
+    pmulhrsw  %%m(0), %%m(5)
+    pxor      %%m(7), %%m(7)
+    punpcklwd %%m(3), %%m(2), %%m(7)  ; 16: entries 0-7 | 8-15 are the words 0-3 | 4-7 of each lane
+    punpckhwd %%m(2), %%m(7)
+    mova [r3+ 32], %%m(3)
+    mova [r3+ 32+%%hi], %%m(2)
+    punpcklwd %%m(3), %%m(4), %%m(7)
+    punpckhwd %%m(4), %%m(7)
+    mova [r3+ 64], %%m(3)
+    mova [r3+ 64+%%hi], %%m(4)
+    punpcklwd %%m(3), %%m(1), %%m(7)
+    punpckhwd %%m(1), %%m(7)
+    mova [r3+ 96], %%m(3)
+    mova [r3+ 96+%%hi], %%m(1)
+    punpcklwd %%m(3), %%m(0), %%m(7)
+    punpckhwd %%m(0), %%m(7)
+    mova [r3+128], %%m(3)
+    mova [r3+128+%%hi], %%m(0)
+%endmacro
+
+INIT_YMM avx2
+cglobal mbtree_propagate_list_strip_internal, 8,8,16,-64
+    lea            r5d, [r5+1]
+    shl            r5d, 14             ; 1 << (list+LOWRES_COST_SHIFT)
+    movd           xm0, r5d
+    vpbroadcastw    m0, xm0
+    mova         [rsp], m0
+    movd           xm0, r4d
+    vpbroadcastw    m0, xm0
+    psllw           m0, 9              ; bipred_weight << 9
+    mova      [rsp+32], m0
+    movd          xm13, r7d
+    vpbroadcastd   m13, xm13
+    lea            r5d, [r7+7+16]
+    and            r5d, ~7             ; MBTREE_STRIP_STRIDE
+    movd          xm14, r5d
+    vpbroadcastd   m14, xm14
+    movu            m6, [mbtree_strip_pd0to7] ; {i, 0}
+    vpbroadcastd    m8, [pd_8]
+    vbroadcasti128  m9, [pw_31]
+    mova           m10, [pw_32]
+    mova           m11, [pw_1024]
+    mova           m12, [mbtree_strip_pd3]
+    pxor          xm15, xm15
+    xor            r4d, r4d
+    lea            r5d, [r6-8]
+    test           r5d, r5d
+    jle .tail
+.loop:
+    PROPAGATE_STRIP_PASS 16
+    add            r4d, 16
+    add             r3, 320
+    cmp            r4d, r5d
+    jl .loop
+.tail:
+    cmp            r4d, r6d
+    jge .end
+    PROPAGATE_STRIP_PASS 8
+.end:
+    vextracti128   xm0, m15, 1
+    por            xm0, xm15
+    pshufd         xm1, xm0, q1032
+    por            xm0, xm1
+    pshufd         xm1, xm0, q2301
+    por            xm0, xm1
+    movd           eax, xm0
+    RET
+
+;-----------------------------------------------------------------------------
+; void mbtree_strip_flush( uint16_t *dst, int32_t *strip, int width )
+;-----------------------------------------------------------------------------
+; dst[i] = min( (int16_t)dst[i] + strip[i], 32767 ) (paddsw of a sum >= 0), then strip
+; columns -8 .. MBTREE_STRIP_STRIDE-9 = 0
+cglobal mbtree_strip_flush, 3,6,2
+    xor            r3d, r3d
+    cmp            r2d, 16
+    jl .t8
+.l16:
+    pmovsxwd        m0, [r0+r3*2]
+    pmovsxwd        m1, [r0+r3*2+16]
+    paddd           m0, [r1+r3*4]
+    paddd           m1, [r1+r3*4+32]
+    packssdw        m0, m1
+    vpermq          m0, m0, q3120
+    movu   [r0+r3*2], m0
+    add            r3d, 16
+    lea            r4d, [r3+16]
+    cmp            r4d, r2d
+    jle .l16
+.t8:
+    lea            r4d, [r3+8]
+    cmp            r4d, r2d
+    jg .t1
+    pmovsxwd        m0, [r0+r3*2]
+    paddd           m0, [r1+r3*4]
+    vextracti128   xm1, m0, 1
+    packssdw       xm0, xm1
+    movu   [r0+r3*2], xm0
+    mov            r3d, r4d
+.t1:
+    cmp            r3d, r2d
+    jge .zero
+    mov            r5d, 32767
+.l1:
+    movsx          r4d, word [r0+r3*2]
+    add            r4d, [r1+r3*4]
+    cmp            r4d, r5d
+    cmovg          r4d, r5d
+    mov    [r0+r3*2], r4w
+    inc            r3d
+    cmp            r3d, r2d
+    jl .l1
+.zero:
+    pxor           xm0, xm0
+    add            r2d, 7
+    shr            r2d, 3
+    add            r2d, 2              ; MBTREE_STRIP_STRIDE / 8
+    sub             r1, 32
+.lz:
+    mova          [r1], m0
+    add             r1, 32
+    dec            r2d
+    jg .lz
+    RET
+%endif ; ARCH_X86_64
 
 %if ARCH_X86_64
 ;-----------------------------------------------------------------------------

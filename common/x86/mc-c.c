@@ -792,6 +792,155 @@ static void mbtree_propagate_list_avx512( x264_t *h, uint16_t *ref_costs, int16_
                                                 mb_y << 16, h->mb.i_mb_width, h->mb.i_mb_height, h->mb.i_mb_stride,
                                                 (1 << LOWRES_COST_SHIFT) << list );
 }
+
+/* mbtree_propagate_list through an int32 strip. Every increment is >= 0 (weights
+ * (w*amount+512)>>10 of amounts >= 0) and each target saturates at 32767 with no
+ * other clamp, and
+ *     min( min( s+a, M ) + b, M ) = min( s+a+b, M+b, M ) = min( s+a+b, M )   (b >= 0)
+ * so any run of clipped adds into one target equals min( s + sum, M ) in any order.
+ * The adds go into int32 cells of rows mb_y-3 .. mb_y+4 (exact-address dwords,
+ * which always store-forward, where the uint16 pairs of neighbouring MBs overlap)
+ * and each touched row is added into ref_costs once at the end. Columns -1 and
+ * width.. land in the padding; rows outside the strip (|dy| > 3, rare) take the
+ * direct clipped adds. */
+static void mbtree_list_direct( x264_t *h, uint16_t *ref_costs, unsigned mbx, unsigned mby, int16_t *w )
+{
+    unsigned stride = h->mb.i_mb_stride;
+    unsigned width = h->mb.i_mb_width;
+    unsigned height = h->mb.i_mb_height;
+    unsigned idx0 = mbx + mby * stride;
+    unsigned idx2 = idx0 + stride;
+#define STRIP_CLIP_ADD(s,x) (s) = X264_MIN( (s)+(x), (1<<15)-1 )
+    if( mby < height )
+    {
+        if( mbx < width )
+            STRIP_CLIP_ADD( ref_costs[idx0+0], w[0] );
+        if( mbx+1 < width )
+            STRIP_CLIP_ADD( ref_costs[idx0+1], w[1] );
+    }
+    if( mby+1 < height )
+    {
+        if( mbx < width )
+            STRIP_CLIP_ADD( ref_costs[idx2+0], w[16] );
+        if( mbx+1 < width )
+            STRIP_CLIP_ADD( ref_costs[idx2+1], w[17] );
+    }
+#undef STRIP_CLIP_ADD
+}
+
+/* add each touched strip row into ref_costs and clear it; rows off the picture are only cleared */
+static void mbtree_strip_flush( x264_t *h, uint16_t *ref_costs, int32_t *strip, unsigned dirty, int mb_y,
+                                void (*flush)( uint16_t *, int32_t *, int ) )
+{
+    int width = h->mb.i_mb_width;
+    int sw = MBTREE_STRIP_STRIDE( width );
+    for( int k = 0; dirty; k++, dirty >>= 1, strip += sw )
+        if( dirty&1 )
+        {
+            unsigned y = mb_y + k - MBTREE_STRIP_DY;
+            if( y < (unsigned)h->mb.i_mb_height )
+                flush( ref_costs + y * h->mb.i_mb_stride, strip, width );
+            else
+                memset( strip-8, 0, sw * sizeof(int32_t) );
+        }
+}
+
+/* Per block of B entries the strip asm writes B offsets from row mb_y-3 column width
+ * (0: the padding cell, rows 0-1) then the 4 weights, B each. */
+static ALWAYS_INLINE void mbtree_strip_add( int32_t *base, int sw, int32_t *o, int B )
+{
+    int32_t *s = base + o[0];
+    s[0]    += o[1*B];
+    s[1]    += o[2*B];
+    s[sw]   += o[3*B];
+    s[sw+1] += o[4*B];
+}
+
+/* the entries with |dy| > 3 */
+static void mbtree_strip_direct( x264_t *h, uint16_t *ref_costs, int16_t (*mvs)[2], uint16_t *lowres_costs,
+                                 int32_t *out, int B, int mb_y, int len, int list )
+{
+    for( int i = 0; i < len; i++ )
+    {
+        int dy = mvs[i][1] >> 5;
+        if( !(lowres_costs[i] & (1 << (list+LOWRES_COST_SHIFT))) || (unsigned)(dy + MBTREE_STRIP_DY) <= 2*MBTREE_STRIP_DY )
+            continue;
+        int32_t *o = out + (i/B)*5*B + i%B;
+        int16_t w[18];
+        w[0]  = o[1*B];
+        w[1]  = o[2*B];
+        w[16] = o[3*B];
+        w[17] = o[4*B];
+        mbtree_list_direct( h, ref_costs, (int16_t)((mvs[i][0] >> 5) + i), dy + mb_y, w );
+    }
+}
+
+#define PROPAGATE_LIST_STRIP(cpu, B)\
+int  x264_mbtree_propagate_list_strip_internal_##cpu( int16_t (*mvs)[2], int16_t *propagate_amount,\
+                                                      uint16_t *lowres_costs, int32_t *output,\
+                                                      int bipred_weight, int list, int len, int width );\
+void x264_mbtree_strip_flush_##cpu( uint16_t *dst, int32_t *strip, int width );\
+\
+void x264_mbtree_propagate_list_strip_##cpu( x264_t *h, uint16_t *ref_costs, int16_t (*mvs)[2],\
+                                             int16_t *propagate_amount, uint16_t *lowres_costs,\
+                                             int bipred_weight, int mb_y, int len, int list )\
+{\
+    int width = h->mb.i_mb_width;\
+    int sw = MBTREE_STRIP_STRIDE( width );\
+    int32_t *strip = h->mbtree_strip + 8;\
+    int32_t *out = h->scratch_buffer2;\
+    unsigned ret = x264_mbtree_propagate_list_strip_internal_##cpu( mvs, propagate_amount, lowres_costs, out,\
+                                                                   bipred_weight, list, len, width );\
+    int32_t *o = out;\
+    for( int i = 0; i < len; i += B, o += 5*B )\
+        for( int k = 0, n = X264_MIN( B, len-i ); k < n; k++ )\
+            mbtree_strip_add( strip + width, sw, o+k, B );\
+    if( ret & 0x100 )\
+        mbtree_strip_direct( h, ref_costs, mvs, lowres_costs, out, B, mb_y, len, list );\
+    mbtree_strip_flush( h, ref_costs, strip, ret & 0xff, mb_y, x264_mbtree_strip_flush_##cpu );\
+}\
+\
+void x264_mbtree_propagate_list2_strip_##cpu( x264_t *h, uint16_t *ref_costs0, uint16_t *ref_costs1,\
+                                              int16_t (*mvs0)[2], int16_t (*mvs1)[2], int16_t *propagate_amount,\
+                                              uint16_t *lowres_costs, int bipred_weight0, int bipred_weight1,\
+                                              int mb_y, int len )\
+{\
+    int width = h->mb.i_mb_width;\
+    int sw = MBTREE_STRIP_STRIDE( width );\
+    int32_t *strip0 = h->mbtree_strip + 8;\
+    int32_t *strip1 = strip0 + MBTREE_STRIP_ROWS*sw;\
+    int32_t *out0 = h->scratch_buffer2;\
+    int32_t *out1 = out0 + 5*((len+15)&~15);\
+    unsigned ret0 = x264_mbtree_propagate_list_strip_internal_##cpu( mvs0, propagate_amount, lowres_costs, out0,\
+                                                                    bipred_weight0, 0, len, width );\
+    unsigned ret1 = x264_mbtree_propagate_list_strip_internal_##cpu( mvs1, propagate_amount, lowres_costs, out1,\
+                                                                    bipred_weight1, 1, len, width );\
+    int32_t *o0 = out0, *o1 = out1;\
+    for( int i = 0; i < len; i += B, o0 += 5*B, o1 += 5*B )\
+        for( int k = 0, n = X264_MIN( B, len-i ); k < n; k++ )\
+        {\
+            mbtree_strip_add( strip0 + width, sw, o0+k, B );\
+            mbtree_strip_add( strip1 + width, sw, o1+k, B );\
+        }\
+    if( ret0 & 0x100 )\
+        mbtree_strip_direct( h, ref_costs0, mvs0, lowres_costs, out0, B, mb_y, len, 0 );\
+    if( ret1 & 0x100 )\
+        mbtree_strip_direct( h, ref_costs1, mvs1, lowres_costs, out1, B, mb_y, len, 1 );\
+    mbtree_strip_flush( h, ref_costs0, strip0, ret0 & 0xff, mb_y, x264_mbtree_strip_flush_##cpu );\
+    mbtree_strip_flush( h, ref_costs1, strip1, ret1 & 0xff, mb_y, x264_mbtree_strip_flush_##cpu );\
+}
+
+#define x264_mbtree_propagate_list_strip_internal_avx2 x264_template(mbtree_propagate_list_strip_internal_avx2)
+#define x264_mbtree_strip_flush_avx2 x264_template(mbtree_strip_flush_avx2)
+PROPAGATE_LIST_STRIP(avx2, 8)
+
+/* the original avx2 wrapper, for checkasm's exact comparison with the strip */
+void x264_mbtree_propagate_list_avx2( x264_t *h, uint16_t *ref_costs, int16_t (*mvs)[2],
+                                      int16_t *propagate_amount, uint16_t *lowres_costs,
+                                      int bipred_weight, int mb_y, int len, int list )
+{
+    mbtree_propagate_list_avx2( h, ref_costs, mvs, propagate_amount, lowres_costs, bipred_weight, mb_y, len, list );
+}
 #endif
 
 void x264_mc_init_mmx( uint32_t cpu, x264_mc_functions_t *pf )
@@ -1129,6 +1278,10 @@ void x264_mc_init_mmx( uint32_t cpu, x264_mc_functions_t *pf )
     pf->get_ref = get_ref_avx2;
     pf->mbtree_propagate_cost = x264_mbtree_propagate_cost_avx2;
     pf->mbtree_propagate_list = mbtree_propagate_list_avx2;
+#if ARCH_X86_64
+    pf->mbtree_propagate_list  = x264_mbtree_propagate_list_strip_avx2;
+    pf->mbtree_propagate_list2 = x264_mbtree_propagate_list2_strip_avx2;
+#endif
     pf->mbtree_fix8_pack      = x264_mbtree_fix8_pack_avx2;
     pf->mbtree_fix8_unpack    = x264_mbtree_fix8_unpack_avx2;
 
@@ -1144,6 +1297,7 @@ void x264_mc_init_mmx( uint32_t cpu, x264_mc_functions_t *pf )
     pf->mbtree_propagate_cost = x264_mbtree_propagate_cost_avx512;
 #if ARCH_X86_64
     pf->mbtree_propagate_list = mbtree_propagate_list_avx512;
+    pf->mbtree_propagate_list2 = NULL;
 #endif
     pf->mbtree_fix8_pack      = x264_mbtree_fix8_pack_avx512;
     pf->mbtree_fix8_unpack    = x264_mbtree_fix8_unpack_avx512;

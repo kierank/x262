@@ -803,6 +803,7 @@ void x264_mc_init( uint32_t cpu, x264_mc_functions_t *pf, int cpu_independent, i
 
     pf->mbtree_propagate_cost = mbtree_propagate_cost;
     pf->mbtree_propagate_list = mbtree_propagate_list;
+    pf->mbtree_propagate_list2 = NULL;
     pf->mbtree_fix8_pack      = mbtree_fix8_pack;
     pf->mbtree_fix8_unpack    = mbtree_fix8_unpack;
 
@@ -861,6 +862,7 @@ void x264_mc_init( uint32_t cpu, x264_mc_functions_t *pf, int cpu_independent, i
     {
         pf->mbtree_propagate_cost = mbtree_propagate_cost;
         pf->mbtree_propagate_list = mbtree_propagate_list;
+        pf->mbtree_propagate_list2 = NULL;
     }
 }
 

@@ -30,6 +30,21 @@
 #define x264_mc_init_mmx x264_template(mc_init_mmx)
 void x264_mc_init_mmx( uint32_t cpu, x264_mc_functions_t *pf );
 
+#if ARCH_X86_64
+/* mbtree_propagate_list: the original avx2 wrapper and the strip; list2: both lists of a B row */
+#define x264_mbtree_propagate_list_avx2 x264_template(mbtree_propagate_list_avx2)
+#define x264_mbtree_propagate_list_strip_avx2 x264_template(mbtree_propagate_list_strip_avx2)
+#define x264_mbtree_propagate_list2_strip_avx2 x264_template(mbtree_propagate_list2_strip_avx2)
+void x264_mbtree_propagate_list_avx2( x264_t *h, uint16_t *ref_costs, int16_t (*mvs)[2], int16_t *propagate_amount,
+                                      uint16_t *lowres_costs, int bipred_weight, int mb_y, int len, int list );
+void x264_mbtree_propagate_list_strip_avx2( x264_t *h, uint16_t *ref_costs, int16_t (*mvs)[2], int16_t *propagate_amount,
+                                            uint16_t *lowres_costs, int bipred_weight, int mb_y, int len, int list );
+void x264_mbtree_propagate_list2_strip_avx2( x264_t *h, uint16_t *ref_costs0, uint16_t *ref_costs1,
+                                             int16_t (*mvs0)[2], int16_t (*mvs1)[2], int16_t *propagate_amount,
+                                             uint16_t *lowres_costs, int bipred_weight0, int bipred_weight1,
+                                             int mb_y, int len );
+#endif
+
 #if HAVE_MPEG2
 #define x264_mc_chroma_mpeg2_ssse3 x264_template(mc_chroma_mpeg2_ssse3)
 void x264_mc_chroma_mpeg2_ssse3( uint8_t *dstu, uint8_t *dstv, intptr_t i_dst_stride, uint8_t *src, intptr_t i_src_stride, int mvx, int mvy, int i_width, int i_height );

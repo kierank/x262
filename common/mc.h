@@ -27,6 +27,13 @@
 #define X264_MC_H
 
 #define MC_CLIP_ADD(s,x) (s) = X264_MIN((s)+(x),(1<<15)-1)
+
+/* x86 mbtree_propagate_list int32 accumulator (h->mbtree_strip): per list MBTREE_STRIP_ROWS rows,
+ * mb_y-MBTREE_STRIP_DY .. mb_y+MBTREE_STRIP_DY+1, columns -8 .. stride-9; all zero between calls */
+#define MBTREE_STRIP_DY 3
+#define MBTREE_STRIP_ROWS (2*MBTREE_STRIP_DY+2)
+#define MBTREE_STRIP_STRIDE(width) ((((width)+7)&~7)+16)
+#define MBTREE_STRIP_SIZE(width) (2*MBTREE_STRIP_ROWS*MBTREE_STRIP_STRIDE(width)*(int)sizeof(int32_t))
 #define MC_CLIP_ADD2(s,x)\
 do\
 {\
@@ -335,6 +342,12 @@ typedef struct
     void (*mbtree_propagate_list)( x264_t *h, uint16_t *ref_costs, int16_t (*mvs)[2],
                                    int16_t *propagate_amount, uint16_t *lowres_costs,
                                    int bipred_weight, int mb_y, int len, int list );
+    /* a B row's two lists in one pass: the same output as mbtree_propagate_list list 0, then list 1
+     * (ref_costs0 != ref_costs1); NULL: those two calls */
+    void (*mbtree_propagate_list2)( x264_t *h, uint16_t *ref_costs0, uint16_t *ref_costs1,
+                                    int16_t (*mvs0)[2], int16_t (*mvs1)[2], int16_t *propagate_amount,
+                                    uint16_t *lowres_costs, int bipred_weight0, int bipred_weight1,
+                                    int mb_y, int len );
     void (*mbtree_fix8_pack)( uint16_t *dst, float *src, int count );
     void (*mbtree_fix8_unpack)( float *dst, uint16_t *src, int count );
 } x264_mc_functions_t;

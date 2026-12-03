@@ -1484,6 +1484,177 @@ static int check_dct( uint32_t cpu_ref, uint32_t cpu_new )
     return ret;
 }
 
+#if HAVE_MMX && ARCH_X86_64
+#include "common/x86/mc.h"
+
+/* a local generator for the bench inputs, so the bench does not move rand() for later tests */
+static uint32_t pl_bench_seed;
+static void bench_srand( uint32_t s ) { pl_bench_seed = s; }
+static int bench_rand( void ) { pl_bench_seed = pl_bench_seed*1103515245 + 12345; return (pl_bench_seed >> 16) & 0x7fff; }
+typedef void (*propagate_list_fn)( x264_t *h, uint16_t *ref_costs, int16_t (*mvs)[2], int16_t *propagate_amount,
+                                   uint16_t *lowres_costs, int bipred_weight, int mb_y, int len, int list );
+
+/* mvs: 0 random +-64, 1 a pan, 2 +-1024 (|dy| > 3), 3 targets on columns -2 .. width+1 and rows
+ * mb_y-4 .. mb_y+4, 4 mostly zero, 5 a per-MB mix of those */
+static void propagate_list_mvs( int16_t (*mvs)[2], int width, int mode, int (*rnd)( void ) )
+{
+    int px = (rnd()%321) - 160, py = (rnd()%161) - 80;
+    for( int j = 0; j < width; j++ )
+    {
+        int m = mode == 5 ? rnd()%5 : mode;
+        int x, y;
+        switch( m )
+        {
+            case 0: x = (rnd()&127) - 64; y = (rnd()&127) - 64; break;
+            case 1: x = px; y = py; break;
+            case 2: x = (rnd()&2047) - 1024; y = (rnd()&2047) - 1024; break;
+            case 3: x = (rnd()%(width+4) - 2 - j)*32 + (rnd()&31); y = (rnd()%9 - 4)*32 + (rnd()&31); break;
+            default: x = rnd()&3 ? 0 : (rnd()&63) - 32; y = rnd()&3 ? 0 : (rnd()&63) - 32; break;
+        }
+        mvs[j][0] = x;
+        mvs[j][1] = y;
+    }
+}
+
+static int rand_c( void ) { return rand(); }
+
+typedef void (*propagate_list2_fn)( x264_t *h, uint16_t *ref_costs0, uint16_t *ref_costs1, int16_t (*mvs0)[2],
+                                    int16_t (*mvs1)[2], int16_t *propagate_amount, uint16_t *lowres_costs,
+                                    int bipred_weight0, int bipred_weight1, int mb_y, int len );
+
+static propagate_list_fn list2_twice_fn;
+static void propagate_list2_twice( x264_t *h, uint16_t *rc0, uint16_t *rc1, int16_t (*mvs0)[2],
+                                   int16_t (*mvs1)[2], int16_t *amount, uint16_t *lowres_costs, int w0, int w1,
+                                   int mb_y, int len )
+{
+    list2_twice_fn( h, rc0, mvs0, amount, lowres_costs, w0, mb_y, len, 0 );
+    list2_twice_fn( h, rc1, mvs1, amount, lowres_costs, w1, mb_y, len, 1 );
+}
+
+/* strip wrappers against the original wrapper of the same internal function: exact over the frame and the
+ * rows around it (list2: against list 0 then list 1), and the strips all zero after every call */
+static int check_propagate_list_strip( uint32_t cpu_new, const char *name, const char *tag, propagate_list_fn fn_ref,
+                                       propagate_list_fn fn_new, propagate_list2_fn fn2_new )
+{
+    static const int widths[7] = { 128, 120, 45, 16, 13, 7, 1 };
+    int ok = 1;
+    int maxw = 128, maxh = 9, guard = 2*maxw;
+    int size = maxw*maxh + 2*guard;
+    x264_t *h = x264_malloc( sizeof(x264_t) );
+    uint8_t *mem = x264_malloc( 4*size*sizeof(uint16_t) + maxw*12 + (64<<10) + MBTREE_STRIP_SIZE( maxw ) );
+    if( !h || !mem )
+        return -1;
+    uint16_t *rc[4];
+    for( int k = 0; k < 4; k++ )
+        rc[k] = (uint16_t*)mem + guard + k*size;
+    int16_t (*mvs[2])[2];
+    mvs[0] = (int16_t(*)[2])((uint16_t*)mem + 4*size);
+    mvs[1] = mvs[0] + maxw;
+    int16_t *amount = (int16_t*)(mvs[1] + maxw);
+    uint16_t *lowres_costs = (uint16_t*)(amount + maxw);
+    h->scratch_buffer2 = (uint8_t*)(lowres_costs + maxw) + 64 - ((intptr_t)(lowres_costs + maxw) & 63);
+    h->mbtree_strip = (int32_t*)((uint8_t*)h->scratch_buffer2 + (32<<10));
+    memset( h->mbtree_strip, 0, MBTREE_STRIP_SIZE( maxw ) );
+
+    for( int it = 0; it < 840 && ok; it++ )
+    {
+        int width = widths[it%7];
+        int height = 1 + rand()%maxh;
+        int mode = (it/7)%6;
+        int mb_y = it&8 ? rand()%height : it&16 ? 0 : height-1;
+        int list = rand()&1;
+        int bipred_weight = (rand()%63)+1;
+        int len = it&32 ? width : 1 + rand()%width;
+        int two = it >= 420;
+        h->mb.i_mb_stride = width;
+        h->mb.i_mb_width = width;
+        h->mb.i_mb_height = height;
+        for( int j = -guard; j < width*height+guard; j++ )
+            rc[0][j] = rc[1][j] = rc[2][j] = rc[3][j] = rand()&7 ? rand()&32767 : 32767 - (rand()&63);
+        propagate_list_mvs( mvs[0], width, mode, rand_c );
+        propagate_list_mvs( mvs[1], width, it&64 ? mode : rand()%6, rand_c );
+        for( int j = 0; j < width; j++ )
+        {
+            amount[j] = rand()&7 ? rand()&32767 : rand()&1 ? 32767 : 0;
+            lowres_costs[j] = ((rand()&3) << LOWRES_COST_SHIFT) + (rand()&LOWRES_COST_MASK);
+        }
+        if( two )
+        {
+            fn_ref( h, rc[0], mvs[0], amount, lowres_costs, bipred_weight, mb_y, len, 0 );
+            fn_ref( h, rc[1], mvs[1], amount, lowres_costs, 64-bipred_weight, mb_y, len, 1 );
+            fn2_new( h, rc[2], rc[3], mvs[0], mvs[1], amount, lowres_costs, bipred_weight, 64-bipred_weight, mb_y, len );
+        }
+        else
+        {
+            fn_ref( h, rc[0], mvs[list], amount, lowres_costs, bipred_weight, mb_y, len, list );
+            fn_new( h, rc[2], mvs[list], amount, lowres_costs, bipred_weight, mb_y, len, list );
+        }
+        for( int k = 0; k < 2; k++ )
+            for( int j = -guard; j < width*height+guard && ok; j++ )
+                if( rc[k][j] != rc[k+2][j] )
+                {
+                    ok = 0;
+                    fprintf( stderr, "%s FAILED: %s w %d h %d mb_y %d len %d list %d mode %d at %d: %d != %d\n",
+                             name, two ? "list2" : "list", width, height, mb_y, len, two ? k : list, mode, j,
+                             rc[k][j], rc[k+2][j] );
+                }
+        for( int j = 0; j < MBTREE_STRIP_SIZE( maxw )/4 && ok; j++ )
+            if( h->mbtree_strip[j] )
+            {
+                ok = 0;
+                fprintf( stderr, "%s FAILED: strip not cleared at %d (w %d mode %d)\n", name, j, width, mode );
+            }
+    }
+
+    /* bench: the mbtree_propagate_list inputs (128 wide, row 1 of 4, mvs +-32), and a 120-wide pan;
+     * list: lists 0 and 1, list2: a B row, against two list calls; tag NULL: no bench */
+    for( int pan = 0; pan < 2 && do_bench && tag; pan++ )
+    {
+        static const uint8_t list_dist[3][8] = {{0,1,1,1,1,1,1,1},{1,1,3,3,3,3,3,2},{1,2,3,3,3,3,1,2}};
+        int width = pan ? 120 : 128;
+        h->mb.i_mb_stride = width;
+        h->mb.i_mb_width = width;
+        h->mb.i_mb_height = 4;
+        for( int list = 0; list < 3; list++ )
+        {
+            bench_srand( 600 + list );
+            for( int j = -width; j < 5*width; j++ )
+                rc[0][j] = rc[1][j] = bench_rand()&32767;
+            for( int j = 0; j < width; j++ )
+            {
+                for( int c = 0; c < 2; c++ )
+                {
+                    mvs[0][j][c] = pan ? 37 - 58*c : (bench_rand()&63) - 32;
+                    mvs[1][j][c] = pan ? -29 + 50*c : (bench_rand()&63) - 32;
+                }
+                amount[j] = bench_rand()&4095;
+                lowres_costs[j] = list_dist[list][bench_rand()&7] << LOWRES_COST_SHIFT;
+            }
+            if( list < 2 )
+            {
+                set_func_name( "mbtree_propagate_list%s_old", pan ? "_pan" : "" );
+                call_bench( fn_ref, cpu_new, h, rc[0], mvs[list], amount, lowres_costs, 32, 1, width, list );
+                set_func_name( "mbtree_propagate_list%s_%s", pan ? "_pan" : "", tag );
+                call_bench( fn_new, cpu_new, h, rc[0], mvs[list], amount, lowres_costs, 32, 1, width, list );
+            }
+            else
+            {
+                set_func_name( "mbtree_propagate_list2%s_old", pan ? "_pan" : "" );
+                list2_twice_fn = fn_ref;
+                call_bench( propagate_list2_twice, cpu_new, h, rc[0], rc[1], mvs[0], mvs[1], amount, lowres_costs, 40, 24, 1, width );
+                set_func_name( "mbtree_propagate_list2%s_%s", pan ? "_pan" : "", tag );
+                call_bench( fn2_new, cpu_new, h, rc[0], rc[1], mvs[0], mvs[1], amount, lowres_costs, 40, 24, 1, width );
+            }
+        }
+    }
+    x264_free( mem );
+    x264_free( h );
+    if( !quiet )
+        fprintf( stderr, " - %-21s [%s]\n", name, ok ? "OK" : "FAILED" );
+    return ok ? 0 : -1;
+}
+#endif
+
 static int check_mc( uint32_t cpu_ref, uint32_t cpu_new )
 {
     x264_mc_functions_t mc_c;
@@ -2070,6 +2241,11 @@ static int check_mc( uint32_t cpu_ref, uint32_t cpu_new )
     if( mc_a.mbtree_propagate_list != mc_ref.mbtree_propagate_list )
     {
         used_asm = 1;
+        /* the strip wrappers: a zeroed strip, and 2 lists x 20 bytes an entry of scratch */
+        uint8_t *pl_mem = x264_malloc( MBTREE_STRIP_SIZE( 128 ) + (8<<10) );
+        if( !pl_mem )
+            return -1;
+        memset( pl_mem, 0, MBTREE_STRIP_SIZE( 128 ) );
         for( int i = 0; i < 8; i++ )
         {
             set_func_name( "mbtree_propagate_list" );
@@ -2086,7 +2262,8 @@ static int check_mc( uint32_t cpu_ref, uint32_t cpu_new )
             int16_t (*mvs)[2] = (int16_t(*)[2])(ref_costsc + width + size);
             int16_t *propagate_amount = (int16_t*)(mvs + width);
             uint16_t *lowres_costs = (uint16_t*)(propagate_amount + width);
-            h.scratch_buffer2 = (uint8_t*)(ref_costsa + width + size);
+            h.scratch_buffer2 = pl_mem + MBTREE_STRIP_SIZE( 128 );
+            h.mbtree_strip = (int32_t*)pl_mem;
             int bipred_weight = (rand()%63)+1;
             int mb_y = rand()&3;
             int list = i&1;
@@ -2114,7 +2291,23 @@ static int check_mc( uint32_t cpu_ref, uint32_t cpu_new )
             call_c2( mc_c.mbtree_propagate_list, &h, ref_costsc, mvs, propagate_amount, lowres_costs, bipred_weight, mb_y, width, list );
             call_a2( mc_a.mbtree_propagate_list, &h, ref_costsa, mvs, propagate_amount, lowres_costs, bipred_weight, mb_y, width, list );
         }
+        x264_free( pl_mem );
     }
+#if HAVE_MMX && ARCH_X86_64
+    /* the dispatched list2: list 0 then list 1 of the dispatched list, exactly */
+    if( mc_a.mbtree_propagate_list2 != mc_ref.mbtree_propagate_list2 && mc_a.mbtree_propagate_list2 )
+    {
+        used_asm = 1;
+        set_func_name( "mbtree_propagate_list2" );
+        ret |= check_propagate_list_strip( cpu_new, "propagate_list2 :", NULL, mc_a.mbtree_propagate_list,
+                                           mc_a.mbtree_propagate_list, mc_a.mbtree_propagate_list2 );
+    }
+    /* the strip against the original avx2 wrapper, exactly, at the first AVX2 level */
+    if( (cpu_new&X264_CPU_AVX2) && !(cpu_ref&X264_CPU_AVX2) )
+        ret |= check_propagate_list_strip( cpu_new, "propagate_list_strip :", "strip",
+                                           x264_mbtree_propagate_list_avx2, x264_mbtree_propagate_list_strip_avx2,
+                                           x264_mbtree_propagate_list2_strip_avx2 );
+#endif
 
     static const uint16_t mbtree_fix8_counts[] = { 5, 384, 392, 400, 415 };
 

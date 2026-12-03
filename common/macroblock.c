@@ -570,9 +570,13 @@ int x264_macroblock_thread_allocate( x264_t *h, int b_lookahead )
         h->scratch_buffer = NULL;
 
     int buf_lookahead_threads = (h->mb.i_mb_height + (4 + 32) * h->param.i_lookahead_threads) * sizeof(int) * 2;
-    int buf_mbtree2 = buf_mbtree * 12; /* size of the internal propagate_list asm buffer */
+    int buf_mbtree2 = buf_mbtree * 24; /* the propagate_list asm buffers: 2 lists x 20 bytes per entry (strip) */
     scratch_size = X264_MAX( buf_lookahead_threads, buf_mbtree2 );
     CHECKED_MALLOC( h->scratch_buffer2, scratch_size );
+    if( h->param.rc.b_mb_tree )
+        CHECKED_MALLOCZERO( h->mbtree_strip, MBTREE_STRIP_SIZE( h->mb.i_mb_width ) );
+    else
+        h->mbtree_strip = NULL;
 
     return 0;
 fail:
@@ -592,6 +596,7 @@ void x264_macroblock_thread_free( x264_t *h, int b_lookahead )
     }
     x264_free( h->scratch_buffer );
     x264_free( h->scratch_buffer2 );
+    x264_free( h->mbtree_strip );
 }
 
 void x264_macroblock_slice_init( x264_t *h )
