@@ -117,7 +117,7 @@ do\
 do\
 {\
     intptr_t stride2 = 16;\
-    pixel *src = h->mc.get_ref( pix, &stride2, m->p_fref, stride, mx, my, bw, bh, &m->weight[0] );\
+    pixel *src = x264_mc_get_ref( &h->mc, MPEG2, pix, &stride2, m->p_fref, stride, mx, my, bw, bh, &m->weight[0] );\
     cost = FPELCMP( src, stride2 )\
          + p_cost_mvx[ mx ] + p_cost_mvy[ my ];\
 } while( 0 )
@@ -889,7 +889,7 @@ void x264_me_refine_qpel_refdupe( x264_t *h, x264_me_t *m, int *p_halfpel_thresh
 #define COST_MV_SAD( mx, my ) \
 { \
     intptr_t stride = 16; \
-    pixel *src = h->mc.get_ref( pix, &stride, m->p_fref, m->i_stride[0], mx, my, bw, bh, &m->weight[0] ); \
+    pixel *src = x264_mc_get_ref( &h->mc, MPEG2, pix, &stride, m->p_fref, m->i_stride[0], mx, my, bw, bh, &m->weight[0] ); \
     int cost = FPELCMP( src, stride ) \
              + p_cost_mvx[ mx ] + p_cost_mvy[ my ]; \
     COPY3_IF_LT( bcost, cost, bmx, mx, bmy, my ); \
@@ -899,7 +899,7 @@ void x264_me_refine_qpel_refdupe( x264_t *h, x264_me_t *m, int *p_halfpel_thresh
 if( b_refine_qpel || (dir^1) != odir ) \
 { \
     intptr_t stride = 16; \
-    pixel *src = h->mc.get_ref( pix, &stride, &m->p_fref[0], m->i_stride[0], mx, my, bw, bh, &m->weight[0] ); \
+    pixel *src = x264_mc_get_ref( &h->mc, MPEG2, pix, &stride, &m->p_fref[0], m->i_stride[0], mx, my, bw, bh, &m->weight[0] ); \
     int cost = h->pixf.mbcmp_unaligned[i_pixel]( m->p_fenc[0], FENC_STRIDE, src, stride ) \
              + p_cost_mvx[ mx ] + p_cost_mvy[ my ]; \
     if( b_chroma_me && cost < bcost ) \
@@ -907,12 +907,12 @@ if( b_refine_qpel || (dir^1) != odir ) \
         if( CHROMA444 ) \
         { \
             stride = 16; \
-            src = h->mc.get_ref( pix, &stride, &m->p_fref[4], m->i_stride[1], mx, my, bw, bh, &m->weight[1] ); \
+            src = x264_mc_get_ref( &h->mc, MPEG2, pix, &stride, &m->p_fref[4], m->i_stride[1], mx, my, bw, bh, &m->weight[1] ); \
             cost += h->pixf.mbcmp_unaligned[i_pixel]( m->p_fenc[1], FENC_STRIDE, src, stride ); \
             if( cost < bcost ) \
             { \
                 stride = 16; \
-                src = h->mc.get_ref( pix, &stride, &m->p_fref[8], m->i_stride[2], mx, my, bw, bh, &m->weight[2] ); \
+                src = x264_mc_get_ref( &h->mc, MPEG2, pix, &stride, &m->p_fref[8], m->i_stride[2], mx, my, bw, bh, &m->weight[2] ); \
                 cost += h->pixf.mbcmp_unaligned[i_pixel]( m->p_fenc[2], FENC_STRIDE, src, stride ); \
             } \
         } \
@@ -983,8 +983,8 @@ static void refine_subpel( x264_t *h, x264_me_t *m, int hpel_iters, int qpel_ite
             }
             else
             {
-                src0 = h->mc.get_ref( pix,    &stride, m->p_fref, m->i_stride[0], omx, omy-2, bw, bh+1, &m->weight[0] );
-                src2 = h->mc.get_ref( pix+32, &stride, m->p_fref, m->i_stride[0], omx-2, omy, bw+4, bh, &m->weight[0] );
+                src0 = x264_mc_get_ref( &h->mc, MPEG2, pix,    &stride, m->p_fref, m->i_stride[0], omx, omy-2, bw, bh+1, &m->weight[0] );
+                src2 = x264_mc_get_ref( &h->mc, MPEG2, pix+32, &stride, m->p_fref, m->i_stride[0], omx-2, omy, bw+4, bh, &m->weight[0] );
             }
             src1 = src0 + stride;
             src3 = src2 + 1;
@@ -1092,17 +1092,17 @@ static void refine_subpel( x264_t *h, x264_me_t *m, int hpel_iters, int qpel_ite
     int mvx = bm##list##x+(dx)*offset;\
     int mvy = bm##list##y+(dy)*offset;\
     stride[0][list][i] = bw;\
-    src[0][list][i] = h->mc.get_ref( pixy_buf[list][i], &stride[0][list][i], &m->p_fref[0],\
+    src[0][list][i] = x264_mc_get_ref( &h->mc, MPEG2, pixy_buf[list][i], &stride[0][list][i], &m->p_fref[0],\
                                      m->i_stride[0], mvx, mvy, bw, bh, x264_weight_none );\
     if( rd )\
     {\
         if( CHROMA444 )\
         {\
             stride[1][list][i] = bw;\
-            src[1][list][i] = h->mc.get_ref( pixu_buf[list][i], &stride[1][list][i], &m->p_fref[4],\
+            src[1][list][i] = x264_mc_get_ref( &h->mc, MPEG2, pixu_buf[list][i], &stride[1][list][i], &m->p_fref[4],\
                                              m->i_stride[1], mvx, mvy, bw, bh, x264_weight_none );\
             stride[2][list][i] = bw;\
-            src[2][list][i] = h->mc.get_ref( pixv_buf[list][i], &stride[2][list][i], &m->p_fref[8],\
+            src[2][list][i] = x264_mc_get_ref( &h->mc, MPEG2, pixv_buf[list][i], &stride[2][list][i], &m->p_fref[8],\
                                              m->i_stride[2], mvx, mvy, bw, bh, x264_weight_none );\
         }\
         else if( CHROMA_FORMAT )\

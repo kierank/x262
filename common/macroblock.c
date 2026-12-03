@@ -176,9 +176,9 @@ static NOINLINE void mb_mc_1xywh( x264_t *h, int x, int y, int width, int height
 }
 
 #define MC_LUMA_BI(p) \
-    src0 = h->mc.get_ref( tmp0, &i_stride0, &h->mb.pic.p_fref[0][i_ref0][p*4], h->mb.pic.i_stride[p], \
+    src0 = x264_mc_get_ref( &h->mc, MPEG2, tmp0, &i_stride0, &h->mb.pic.p_fref[0][i_ref0][p*4], h->mb.pic.i_stride[p], \
                           mvx0, mvy0, 4*width, 4*height, x264_weight_none ); \
-    src1 = h->mc.get_ref( tmp1, &i_stride1, &h->mb.pic.p_fref[1][i_ref1][p*4], h->mb.pic.i_stride[p], \
+    src1 = x264_mc_get_ref( &h->mc, MPEG2, tmp1, &i_stride1, &h->mb.pic.p_fref[1][i_ref1][p*4], h->mb.pic.i_stride[p], \
                           mvx1, mvy1, 4*width, 4*height, x264_weight_none ); \
     h->mc.avg[i_mode]( &h->mb.pic.p_fdec[p][4*y*FDEC_STRIDE+4*x], FDEC_STRIDE, \
                        src0, i_stride0, src1, i_stride1, weight );

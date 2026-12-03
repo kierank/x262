@@ -339,6 +339,23 @@ typedef struct
     void (*mbtree_fix8_unpack)( float *dst, uint16_t *src, int count );
 } x264_mc_functions_t;
 
+/* MPEG-2 motion vectors are half-pel and never weighted, so there get_ref would
+ * only pick one of the four hpel planes. Doing that in the caller saves the
+ * indirect call. The lookahead searches quarter-pel even for MPEG-2, so it
+ * keeps calling get_ref. */
+static ALWAYS_INLINE pixel *x264_mc_get_ref( x264_mc_functions_t *mc, int b_hpel_only,
+                                             pixel *dst, intptr_t *i_dst_stride,
+                                             pixel *src[4], intptr_t i_src_stride, int mvx, int mvy,
+                                             int i_width, int i_height, const x264_weight_t *weight )
+{
+    if( b_hpel_only )
+    {
+        *i_dst_stride = i_src_stride;
+        return src[(mvy&2) + ((mvx&2)>>1)] + (mvy>>2)*i_src_stride + (mvx>>2);
+    }
+    return mc->get_ref( dst, i_dst_stride, src, i_src_stride, mvx, mvy, i_width, i_height, weight );
+}
+
 #define x264_mc_init x264_template(mc_init)
 void x264_mc_init( uint32_t cpu, x264_mc_functions_t *pf, int cpu_independent, int b_mpeg2 );
 

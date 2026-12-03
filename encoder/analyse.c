@@ -1985,17 +1985,17 @@ static void x264_mb_analyse_inter_dualprime_mpeg2( x264_t *h, x264_mb_analysis_t
 
         /* top field: same parity = top ref (base), opposite = bottom ref (derived) */
         stride0 = stride1 = 16;
-        src0 = h->mc.get_ref( tmp0, &stride0, h->mb.pic.p_fref[0][0], rs,
+        src0 = x264_mc_get_ref( &h->mc, MPEG2, tmp0, &stride0, h->mb.pic.p_fref[0][0], rs,
                               a->dp_base_mv[0], a->dp_base_mv[1], 16, 8, x264_weight_none );
-        src1 = h->mc.get_ref( tmp1, &stride1, h->mb.pic.p_fref[0][1], rs,
+        src1 = x264_mc_get_ref( &h->mc, MPEG2, tmp1, &stride1, h->mb.pic.p_fref[0][1], rs,
                               dmv_top[0], dmv_top[1], 16, 8, x264_weight_none );
         h->mc.avg[PIXEL_16x8]( &pix[0], 16, src0, stride0, src1, stride1, 32 );
 
         /* bottom field: same parity = bottom ref (base), opposite = top ref (derived) */
         stride0 = stride1 = 16;
-        src0 = h->mc.get_ref( tmp0, &stride0, h->mb.pic.p_fref[0][1], rs,
+        src0 = x264_mc_get_ref( &h->mc, MPEG2, tmp0, &stride0, h->mb.pic.p_fref[0][1], rs,
                               a->dp_base_mv[0], a->dp_base_mv[1], 16, 8, x264_weight_none );
-        src1 = h->mc.get_ref( tmp1, &stride1, h->mb.pic.p_fref[0][0], rs,
+        src1 = x264_mc_get_ref( &h->mc, MPEG2, tmp1, &stride1, h->mb.pic.p_fref[0][0], rs,
                               dmv_bot[0], dmv_bot[1], 16, 8, x264_weight_none );
         h->mc.avg[PIXEL_16x8]( &pix[16*8], 16, src0, stride0, src1, stride1, 32 );
 
@@ -2710,10 +2710,10 @@ static void mb_analyse_inter_b16x16( x264_t *h, x264_mb_analysis_t *a )
         h->pixf.satd_fenc_pre[PIXEL_16x16]( fenc_pre_buf, h->mb.pic.p_fenc[0] );
         fenc_pre = fenc_pre_buf;
     }
-    src0 = h->mc.get_ref( pix0, &stride0,
+    src0 = x264_mc_get_ref( &h->mc, MPEG2, pix0, &stride0,
                           h->mb.pic.p_fref[0][a->l0.bi16x16.i_ref], h->mb.pic.i_stride[0],
                           a->l0.bi16x16.mv[0], a->l0.bi16x16.mv[1], 16, 16, x264_weight_none );
-    src1 = h->mc.get_ref( pix1, &stride1,
+    src1 = x264_mc_get_ref( &h->mc, MPEG2, pix1, &stride1,
                           h->mb.pic.p_fref[1][a->l1.bi16x16.i_ref], h->mb.pic.i_stride[0],
                           a->l1.bi16x16.mv[0], a->l1.bi16x16.mv[1], 16, 16, x264_weight_none );
 
@@ -2752,7 +2752,7 @@ static void mb_analyse_inter_b16x16( x264_t *h, x264_mb_analysis_t *a )
             /* Pairing 3: (L0_MV, 0), only if L1 MV was non-zero */
             if( M32( a->l1.bi16x16.mv ) )
             {
-                src0 = h->mc.get_ref( pix0, &stride0,
+                src0 = x264_mc_get_ref( &h->mc, MPEG2, pix0, &stride0,
                                       h->mb.pic.p_fref[0][a->l0.bi16x16.i_ref], h->mb.pic.i_stride[0],
                                       a->l0.bi16x16.mv[0], a->l0.bi16x16.mv[1], 16, 16, x264_weight_none );
                 int cost_l0_0 = mb_bi_cost16x16( h, fenc_pre, pix0, src0, stride0,
@@ -3065,9 +3065,9 @@ static void mb_analyse_inter_b8x8_mixed_ref( x264_t *h, x264_mb_analysis_t *a )
         }
 
         /* BI mode */
-        src[0] = h->mc.get_ref( pix[0], &stride[0], a->l0.me8x8[i].p_fref, a->l0.me8x8[i].i_stride[0],
+        src[0] = x264_mc_get_ref( &h->mc, MPEG2, pix[0], &stride[0], a->l0.me8x8[i].p_fref, a->l0.me8x8[i].i_stride[0],
                                 a->l0.me8x8[i].mv[0], a->l0.me8x8[i].mv[1], 8, 8, x264_weight_none );
-        src[1] = h->mc.get_ref( pix[1], &stride[1], a->l1.me8x8[i].p_fref, a->l1.me8x8[i].i_stride[0],
+        src[1] = x264_mc_get_ref( &h->mc, MPEG2, pix[1], &stride[1], a->l1.me8x8[i].p_fref, a->l1.me8x8[i].i_stride[0],
                                 a->l1.me8x8[i].mv[0], a->l1.me8x8[i].mv[1], 8, 8, x264_weight_none );
         h->mc.avg[PIXEL_8x8]( pix[0], 8, src[0], stride[0], src[1], stride[1],
                                 h->mb.bipred_weight[a->l0.me8x8[i].i_ref][a->l1.me8x8[i].i_ref] );
@@ -3233,9 +3233,9 @@ static void x264_mb_analyse_inter_b16x8_mpeg2( x264_t *h, x264_mb_analysis_t *a 
     for( int i = 0; i < 2; i++ )
     {
         stride0 = 16; stride1 = 16;
-        src0 = h->mc.get_ref( pix0, &stride0, h->mb.pic.p_fref[0][a->l0.me16x8[i].i_ref], rs,
+        src0 = x264_mc_get_ref( &h->mc, MPEG2, pix0, &stride0, h->mb.pic.p_fref[0][a->l0.me16x8[i].i_ref], rs,
                               a->l0.me16x8[i].mv[0], a->l0.me16x8[i].mv[1], 16, 8, x264_weight_none );
-        src1 = h->mc.get_ref( pix1, &stride1, h->mb.pic.p_fref[1][a->l1.me16x8[i].i_ref], rs,
+        src1 = x264_mc_get_ref( &h->mc, MPEG2, pix1, &stride1, h->mb.pic.p_fref[1][a->l1.me16x8[i].i_ref], rs,
                               a->l1.me16x8[i].mv[0], a->l1.me16x8[i].mv[1], 16, 8, x264_weight_none );
         FIELD_BI( i, src0, stride0, src1, stride1, h->mb.bipred_weight[a->l0.me16x8[i].i_ref][a->l1.me16x8[i].i_ref] );
     }
@@ -3279,7 +3279,7 @@ static void x264_mb_analyse_inter_b16x8_mpeg2( x264_t *h, x264_mb_analysis_t *a 
         if( M32( a->l1.me16x8[idx].mv ) )
         {
             stride0 = 16;
-            src0 = h->mc.get_ref( pix0, &stride0, r0, rs,
+            src0 = x264_mc_get_ref( &h->mc, MPEG2, pix0, &stride0, r0, rs,
                                   a->l0.me16x8[idx].mv[0], a->l0.me16x8[idx].mv[1], 16, 8, x264_weight_none );
             FIELD_BI( idx, src0, stride0, r1[0], rs, weight );
             cost = FIELD_BI_COST()
@@ -3296,7 +3296,7 @@ static void x264_mb_analyse_inter_b16x8_mpeg2( x264_t *h, x264_mb_analysis_t *a 
         if( M32( a->l0.me16x8[idx].mv ) )
         {
             stride1 = 16;
-            src1 = h->mc.get_ref( pix1, &stride1, r1, rs,
+            src1 = x264_mc_get_ref( &h->mc, MPEG2, pix1, &stride1, r1, rs,
                                   a->l1.me16x8[idx].mv[0], a->l1.me16x8[idx].mv[1], 16, 8, x264_weight_none );
             FIELD_BI( idx, r0[0], rs, src1, stride1, weight );
             cost = FIELD_BI_COST()
@@ -3312,9 +3312,9 @@ static void x264_mb_analyse_inter_b16x8_mpeg2( x264_t *h, x264_mb_analysis_t *a 
         /* Refill pix0 with the winning MVs so the next field's
          * evaluations see the updated other-field data */
         stride0 = 16; stride1 = 16;
-        src0 = h->mc.get_ref( pix0, &stride0, r0, rs,
+        src0 = x264_mc_get_ref( &h->mc, MPEG2, pix0, &stride0, r0, rs,
                               a->l0.me16x8[idx].mv[0], a->l0.me16x8[idx].mv[1], 16, 8, x264_weight_none );
-        src1 = h->mc.get_ref( pix1, &stride1, r1, rs,
+        src1 = x264_mc_get_ref( &h->mc, MPEG2, pix1, &stride1, r1, rs,
                               a->l1.me16x8[idx].mv[0], a->l1.me16x8[idx].mv[1], 16, 8, x264_weight_none );
         FIELD_BI( idx, src0, stride0, src1, stride1, h->mb.bipred_weight[a->l0.me16x8[idx].i_ref][a->l1.me16x8[idx].i_ref] );
     }
@@ -3388,7 +3388,7 @@ static void mb_analyse_inter_b8x8( x264_t *h, x264_mb_analysis_t *a )
             CP32( lX->mvc[lX->me16x16.i_ref][i+1], m->mv );
 
             /* BI mode */
-            src[l] = h->mc.get_ref( pix[l], &stride[l], m->p_fref, m->i_stride[0],
+            src[l] = x264_mc_get_ref( &h->mc, MPEG2, pix[l], &stride[l], m->p_fref, m->i_stride[0],
                                     m->mv[0], m->mv[1], 8, 8, x264_weight_none );
             i_part_cost_bi += m->cost_mv + m->i_ref_cost;
         }
@@ -3466,9 +3466,9 @@ static void mb_analyse_inter_b16x8( x264_t *h, x264_mb_analysis_t *a, int i_best
         }
 
         /* BI mode */
-        src[0] = h->mc.get_ref( pix[0], &stride[0], a->l0.me16x8[i].p_fref, a->l0.me16x8[i].i_stride[0],
+        src[0] = x264_mc_get_ref( &h->mc, MPEG2, pix[0], &stride[0], a->l0.me16x8[i].p_fref, a->l0.me16x8[i].i_stride[0],
                                 a->l0.me16x8[i].mv[0], a->l0.me16x8[i].mv[1], 16, 8, x264_weight_none );
-        src[1] = h->mc.get_ref( pix[1], &stride[1], a->l1.me16x8[i].p_fref, a->l1.me16x8[i].i_stride[0],
+        src[1] = x264_mc_get_ref( &h->mc, MPEG2, pix[1], &stride[1], a->l1.me16x8[i].p_fref, a->l1.me16x8[i].i_stride[0],
                                 a->l1.me16x8[i].mv[0], a->l1.me16x8[i].mv[1], 16, 8, x264_weight_none );
         h->mc.avg[PIXEL_16x8]( pix[0], 16, src[0], stride[0], src[1], stride[1],
                                 h->mb.bipred_weight[a->l0.me16x8[i].i_ref][a->l1.me16x8[i].i_ref] );
@@ -3560,9 +3560,9 @@ static void mb_analyse_inter_b8x16( x264_t *h, x264_mb_analysis_t *a, int i_best
         }
 
         /* BI mode */
-        src[0] = h->mc.get_ref( pix[0], &stride[0], a->l0.me8x16[i].p_fref, a->l0.me8x16[i].i_stride[0],
+        src[0] = x264_mc_get_ref( &h->mc, MPEG2, pix[0], &stride[0], a->l0.me8x16[i].p_fref, a->l0.me8x16[i].i_stride[0],
                                 a->l0.me8x16[i].mv[0], a->l0.me8x16[i].mv[1], 8, 16, x264_weight_none );
-        src[1] = h->mc.get_ref( pix[1], &stride[1], a->l1.me8x16[i].p_fref, a->l1.me8x16[i].i_stride[0],
+        src[1] = x264_mc_get_ref( &h->mc, MPEG2, pix[1], &stride[1], a->l1.me8x16[i].p_fref, a->l1.me8x16[i].i_stride[0],
                                 a->l1.me8x16[i].mv[0], a->l1.me8x16[i].mv[1], 8, 16, x264_weight_none );
         h->mc.avg[PIXEL_8x16]( pix[0], 8, src[0], stride[0], src[1], stride[1], h->mb.bipred_weight[a->l0.me8x16[i].i_ref][a->l1.me8x16[i].i_ref] );
 
