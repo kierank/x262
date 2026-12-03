@@ -140,7 +140,7 @@ typedef struct x264_frame
     float   *f_row_qscale;
     float   *f_qp_offset;
     float   *f_qp_offset_aq;
-    int     b_intra_calculated;
+    int     b_intra_calculated; /* 0, 1, or 2 + (subme > 1) after a B pass (slicetype_frame_cost) */
     uint16_t *i_intra_cost;
     uint16_t *i_propagate_cost;
     uint16_t *i_inv_qscale_factor;
