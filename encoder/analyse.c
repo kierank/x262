@@ -483,6 +483,12 @@ static void mb_analyse_init_qp( x264_t *h, x264_mb_analysis_t *a, int qp )
             a->i_lambda  = (int)( a->i_lambda  * S + 0.5f );
             a->i_lambda2 = (int)( a->i_lambda2 * S * S + 0.5f );
         }
+        float fs = x264_ratecontrol_floor_lambda_scale( h );
+        if( fs < 1.f )
+        {
+            a->i_lambda  = X264_MAX( (int)( a->i_lambda * sqrtf( fs ) + 0.5f ), 1 );
+            a->i_lambda2 = X264_MAX( (int)( a->i_lambda2 * fs + 0.5f ), 1 );
+        }
     }
     else
 #endif

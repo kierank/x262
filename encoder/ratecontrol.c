@@ -174,6 +174,13 @@ struct x264_ratecontrol_t
     int bframes;                /* # consecutive B-frames before this P-frame */
     int bframe_bits;            /* total cost of those frames */
 
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+    float f_floor_lambda_state[3]; /* per slice type: the wanted-vs-floor qscale shortfall, integrated over ended frames */
+    float f_floor_lambda_scale; /* this frame's lambda2 scale, used while qpm is at the floor */
+    float f_floor_lambda_next;  /* the state this frame proposes, committed when it ends; 0 if none */
+    double f_floor_plan_scale;  /* 2-pass: requested bits / planned bits when the plan is held up by the floor, else 1 */
+#endif
+
     int i_zones;
     x264_zone_t *zones;
     x264_zone_t *prev_zone;
@@ -1292,6 +1299,9 @@ parse_error:
             return -1;
     }
 
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+    rc->f_floor_lambda_state[0] = rc->f_floor_lambda_state[1] = rc->f_floor_lambda_state[2] = 1.f;
+#endif
     for( int i = 0; i<h->param.i_threads; i++ )
     {
         h->thread[i]->rc = rc+i;
@@ -1532,6 +1542,14 @@ void x264_ratecontrol_zone_init( x264_t *h )
 void x264_ratecontrol_start( x264_t *h, int i_force_qp, int overhead )
 {
     x264_ratecontrol_t *rc = h->rc;
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+    /* A frame codes with what earlier frames of its type committed, never with its own
+     * proposal: lambda drops only once a frame has really coded at the floor. Separate I and
+     * P states, because an I frame the VBV holds above the floor says nothing about the P
+     * frames, and the reverse. B frames follow P. */
+    rc->f_floor_lambda_scale = rc->f_floor_lambda_state[h->sh.i_type == SLICE_TYPE_B ? SLICE_TYPE_P : h->sh.i_type];
+    rc->f_floor_lambda_next = 0.f;
+#endif
     ratecontrol_entry_t *rce = NULL;
     x264_zone_t *zone = get_zone( h, h->fenc->i_frame );
     float q;
@@ -1866,6 +1884,19 @@ int x264_ratecontrol_qp( x264_t *h )
     return x264_clip3( h->rc->qpm + 0.5f, h->param.rc.i_qp_min, h->param.rc.i_qp_max );
 }
 
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+float x264_ratecontrol_floor_lambda_scale( x264_t *h )
+{
+    x264_ratecontrol_t *rc = h->rc;
+    /* Ease out over the first QP step above the floor: a hard switch makes the row VBV,
+     * which raises qpm when the low-lambda rows overspend, drop the rest of the frame
+     * to a lambda several times larger and leave it far below budget. */
+    float t = x264_clip3f( rc->qpm - h->param.rc.i_qp_min - 0.5f, 0.f, 1.f );
+    return powf( rc->f_floor_lambda_scale, 1.f - t );
+}
+
+#endif
+
 int x264_ratecontrol_mb_qp( x264_t *h )
 {
     x264_emms();
@@ -2023,6 +2054,24 @@ int x264_ratecontrol_end( x264_t *h, int bits, int *filler )
     h->fdec->f_qp_avg_rc = rc->qpa_rc /= h->mb.i_mb_count;
     h->fdec->f_qp_avg_aq = (float)rc->qpa_aq / h->mb.i_mb_count;
     h->fdec->f_crf_avg = h->param.rc.f_rf_constant + h->fdec->f_qp_avg_rc - rc->qp_novbv;
+
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+    /* Keep a shortfall only as far as the frame really coded at the floor: when the row
+     * VBV coded it well above, the floor never stopped the quantiser, so a frame the plan
+     * mispredicted (the first ABR frames, which have no history) must not lower lambda for
+     * the frames after it. The ease-out matches x264_ratecontrol_floor_lambda_scale. */
+    if( MPEG2 && rc->f_floor_lambda_next > 0.f )
+    {
+        float *state = &rc->f_floor_lambda_state[h->sh.i_type];
+        if( rc->f_floor_lambda_next < *state )
+        {
+            float t = x264_clip3f( rc->qpa_rc - h->param.rc.i_qp_min - 0.5f, 0.f, 1.f );
+            *state *= powf( rc->f_floor_lambda_next / *state, 1.f - t );
+        }
+        else
+            *state = rc->f_floor_lambda_next;
+    }
+#endif
 
     if( h->param.rc.b_stat_write )
     {
@@ -2649,8 +2698,44 @@ static double vbv_pass1( x264_t *h, int pict_type, double q )
             q = X264_MAX( q0, q );
     }
 
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+    /* Below the codable floor the quantiser can no longer spend the bits the rate control
+     * wants, so spend them by lowering lambda instead: it is the Lagrange multiplier of the
+     * rate constraint. Integrate the shortfall (lambda2 goes with qscale^2) until the rate
+     * control stops asking, or lambda is effectively zero because even keeping every
+     * coefficient cannot fill the budget. Above the floor the same rule walks the scale back
+     * to 1. Not in a first pass: its stats must record the bits each qscale costs at the
+     * normal lambda, which is what the second pass codes. */
+    if( MPEG2 && !h->param.rc.b_stat_write )
+    {
+        float r = q / rcc->lmin[pict_type];
+        if( pict_type != SLICE_TYPE_B )
+            rcc->f_floor_lambda_next = x264_clip3f( rcc->f_floor_lambda_state[pict_type] * r * r, 1.f/64, 1.f );
+    }
+#endif
     return clip_qscale( h, pict_type, q );
 }
+
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+/* The 2-pass size plan comes from the first pass's bits at this qscale, which knows nothing of
+ * the lowered lambda, so the row VBV sees the rows over budget and raises qpm until the lambda
+ * is back to normal. Give the rows the bits of the qscale the lambda stands in for. That is
+ * only a target for the rows: the buffer checks above keep using the first-pass size, because
+ * a frame with little to code (a still) does not grow with a lower lambda, and planning it
+ * as if it did would raise its qscale. */
+static double floor_lambda_plan( x264_t *h, ratecontrol_entry_t *rce, double q_pred, float q )
+{
+    x264_ratecontrol_t *rcc = h->rc;
+    float t = x264_clip3f( qscale2qp( h, q ) - h->param.rc.i_qp_min - 0.5f, 0.f, 1.f );
+    float scale = powf( rcc->f_floor_lambda_scale, 1.f - t );
+    if( scale >= 1.f )
+        return rcc->frame_size_planned;
+    double bits = qscale2bits( rce, q_pred * sqrtf( scale ) );
+    if( rcc->b_vbv )
+        bits = X264_MIN( bits, X264_MIN( rcc->frame_size_maximum, X264_MAX( rcc->buffer_fill, 0.001 ) ) );
+    return X264_MAX( bits, rcc->frame_size_planned );
+}
+#endif
 
 // update qscale for 1 frame based on actual bits used so far
 static float rate_estimate_qscale( x264_t *h )
@@ -2752,6 +2837,10 @@ static float rate_estimate_qscale( x264_t *h )
             }
         }
 
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+        if( MPEG2 && rcc->b_2pass )
+            rcc->frame_size_planned = floor_lambda_plan( h, &rce, q_pred, q );
+#endif
         rcc->frame_size_estimated = rcc->frame_size_planned;
 
         /* For row SATDs */
@@ -2792,7 +2881,15 @@ static float rate_estimate_qscale( x264_t *h )
                 abr_buffer *= 0.5 * X264_MAX( scale_factor, 0.5 );
             }
 
-            diff = predicted_bits - rce.expected_bits;
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+            /* When the plan could not reach the requested size because every frame sits at the
+             * floor, steer by the requested size: the qscale this asks for below the floor
+             * becomes a lower lambda, as in 1-pass. */
+            double plan_scale = MPEG2 ? rcc->f_floor_plan_scale : 1.;
+#else
+            double plan_scale = 1.;
+#endif
+            diff = predicted_bits - rce.expected_bits * plan_scale;
             q = rce.new_qscale;
             q /= x264_clip3f((abr_buffer - diff) / abr_buffer, .5, 2);
             if( h->i_frame >= rcc->fps && rcc->expected_bits_sum >= 1 )
@@ -2801,7 +2898,7 @@ static float rate_estimate_qscale( x264_t *h )
                  * achieved and expected bitrate so far */
                 double cur_time = (double)h->i_frame / rcc->num_entries;
                 double w = x264_clip3f( cur_time*100, 0.0, 1.0 );
-                q *= pow( (double)total_bits / rcc->expected_bits_sum, w );
+                q *= pow( (double)total_bits / (rcc->expected_bits_sum * plan_scale), w );
             }
             rcc->qp_novbv = qscale2qp( h, q );
             if( rcc->b_vbv )
@@ -2825,6 +2922,13 @@ static float rate_estimate_qscale( x264_t *h )
                 }
                 rcc->last_satd = x264_rc_analyse_slice( h );
             }
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+            if( MPEG2 && !h->param.rc.b_stat_write )
+            {
+                float r = q / lmin;
+                rcc->f_floor_lambda_next = x264_clip3f( rcc->f_floor_lambda_state[pict_type] * r * r, 1.f/64, 1.f );
+            }
+#endif
             q = x264_clip3f( q, lmin, lmax );
         }
         else /* 1pass ABR */
@@ -2957,6 +3061,10 @@ static float rate_estimate_qscale( x264_t *h )
                 rcc->frame_size_planned = X264_MIN( rcc->buffer_rate, frame_size_maximum );
         }
 
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+        if( MPEG2 && rcc->b_2pass )
+            rcc->frame_size_planned = floor_lambda_plan( h, &rce, q_pred, q );
+#endif
         rcc->frame_size_estimated = rcc->frame_size_planned;
         return q;
     }
@@ -3101,6 +3209,11 @@ void x264_thread_sync_ratecontrol( x264_t *cur, x264_t *prev, x264_t *next )
         COPY(initial_cpb_removal_delay_offset);
         COPY(nrt_first_access_unit);
         COPY(previous_cpb_final_arrival_time);
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+        COPY(f_floor_lambda_state[0]);
+        COPY(f_floor_lambda_state[1]);
+        COPY(f_floor_lambda_state[2]);
+#endif
 #undef COPY
     }
     //FIXME row_preds[] (not strictly necessary, but would improve prediction)
@@ -3401,6 +3514,14 @@ static int init_pass2( x264_t *h )
         if( vbv_pass2( h, all_available_bits ) )
             return -1;
     expected_bits = count_expected_bits( h );
+
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+    /* The search kept its largest step only if even that rate factor left the plan short:
+     * the qscales are pressed against the floor and no rate factor can spend the bits. */
+    rcc->f_floor_plan_scale = 1.;
+    if( MPEG2 && rate_factor >= 1E4 * step_mult && expected_bits < all_available_bits )
+        rcc->f_floor_plan_scale = all_available_bits / expected_bits;
+#endif
 
     if( fabs( expected_bits/all_available_bits - 1.0 ) > 0.01 )
     {

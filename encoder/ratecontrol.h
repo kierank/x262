@@ -79,6 +79,10 @@ int  x264_ratecontrol_qp( x264_t * );
 float x264_ratecontrol_qpm( x264_t * );
 #define x264_ratecontrol_mb_qp x264_template(ratecontrol_mb_qp)
 int  x264_ratecontrol_mb_qp( x264_t *h );
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+#define x264_ratecontrol_floor_lambda_scale x264_template(ratecontrol_floor_lambda_scale)
+float x264_ratecontrol_floor_lambda_scale( x264_t *h );
+#endif
 #define x264_ratecontrol_end x264_template(ratecontrol_end)
 int  x264_ratecontrol_end( x264_t *, int bits, int *filler );
 #define x264_ratecontrol_summary x264_template(ratecontrol_summary)
