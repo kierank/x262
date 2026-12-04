@@ -658,7 +658,10 @@ static int cqm_parse_jmlist( x264_t *h, const char *buf, const char *name,
     char *p = strstr( buf, name );
     if( !p )
     {
-        memset( cqm, 16, length );
+        if( MPEG2 )
+            memcpy( cqm, jvt, length );
+        else
+            memset( cqm, 16, length );
         return 0;
     }
 
