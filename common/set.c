@@ -725,11 +725,17 @@ int x264_cqm_parse_file( x264_t *h, const char *filename )
         b_error |= cqm_parse_jmlist( h, buf, "INTRA_LUMA", h->param.cqm_8iy, intra, 64 );
         b_error |= cqm_parse_jmlist( h, buf, "INTER_LUMA", h->param.cqm_8py, x264_cqm_flat16, 64 );
         int csp = h->param.i_csp & X264_CSP_MASK;
-        if( csp >= X264_CSP_I422 && csp < X264_CSP_I444 )
+        int b_chroma = csp >= X264_CSP_I422 && csp < X264_CSP_I444;
+        if( b_chroma )
         {
             b_error |= cqm_parse_jmlist( h, buf, "INTRA_CHROMA", h->param.cqm_8ic, h->param.cqm_8iy, 64 );
             b_error |= cqm_parse_jmlist( h, buf, "INTER_CHROMA", h->param.cqm_8pc, h->param.cqm_8py, 64 );
         }
+        /* H.264 list names (INTRA8X8_LUMA, ...) do not match, so an H.264 cqm file would load nothing. */
+        if( !strstr( buf, "INTRA_LUMA" ) && !strstr( buf, "INTER_LUMA" ) &&
+            !(b_chroma && (strstr( buf, "INTRA_CHROMA" ) || strstr( buf, "INTER_CHROMA" ))) )
+            x264_log( h, X264_LOG_WARNING, "no MPEG-2 quant matrices in '%s' (expected INTRA_LUMA, INTER_LUMA%s)\n",
+                      filename, b_chroma ? ", INTRA_CHROMA, INTER_CHROMA" : "" );
     }
     else
 #endif
