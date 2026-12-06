@@ -373,7 +373,7 @@ static int mpeg2_cqm_center_select( x264_t *h, float qpm, int emitted,
     int best_k = MPEG2_CQM_CENTER_IDENTITY, best_qp = grid_qp;
 
     /* Recenter toward the optimum code only where the grid is locally coarse (its
-     * step resets after each octave) and above the rail; pick the (scale,code) whose
+     * step resets after each octave) and the target is codable; pick the (scale,code) whose
      * effective qscale grid[q]*S matches the target and is nearest the optimum. */
     float local_step = grid_qp < QP_MAX_SPEC_MPEG2
                      ? (float)( qscale[grid_qp+1] - qscale[grid_qp] ) / (float)qscale[grid_qp]
@@ -388,7 +388,7 @@ static int mpeg2_cqm_center_select( x264_t *h, float qpm, int emitted,
             if( err < best_err ) { best_err = err; best_qp = q; best_k = emitted; }
         }
     }
-    else if( target_qscale >= (float)qscale[2] && local_step > MPEG2_CQM_CENTER_MIN_STEP )
+    else if( target_qscale >= (float)qscale[1] && local_step > MPEG2_CQM_CENTER_MIN_STEP )
     {
         int best_dist = 1<<30;
         for( int k = 0; k < h->i_mpeg2_cqm_center_count; k++ )
@@ -441,6 +441,9 @@ int x264_mpeg2_cqm_center_mb_code( x264_t *h, float qp )
  * curve RC rides), NOT over the jumpy grid-only code. 1.0 when inactive or k=3. */
 float x264_mpeg2_cqm_center_ratio( x264_t *h, float qpm )
 {
+    /* Rate control can plan a frame below code 1 and let every MB clip there; centre
+     * for the code the MBs will actually use. */
+    qpm = X264_MAX( qpm, 1.f );
     if( !h->param.b_cqm_recenter || h->i_mpeg2_cqm_center_count < 2 )
         return 1.0f;
     const uint8_t *grid = x264_qscale_mpeg2[h->param.b_nonlinear_quant];
@@ -460,6 +463,7 @@ float x264_mpeg2_cqm_center_predict_qscale( x264_t *h, float qpm, float qscale_i
  * a fresh selection could land on a different matrix once qpm drifts. */
 float x264_mpeg2_cqm_center_committed_ratio( x264_t *h, float qpm )
 {
+    qpm = X264_MAX( qpm, 1.f );
     if( h->i_mpeg2_cqm_center_idx == MPEG2_CQM_CENTER_IDENTITY )
         return 1.0f;
     const uint8_t *qscale = x264_qscale_mpeg2[h->param.b_nonlinear_quant];
@@ -477,6 +481,7 @@ float x264_mpeg2_cqm_center_committed_ratio( x264_t *h, float qpm )
 
 void x264_mpeg2_cqm_center_decide( x264_t *h, float qpm, int *pi_qp )
 {
+    qpm = X264_MAX( qpm, 1.f );
     int matrices = CHROMA_FORMAT == CHROMA_422 ? 4 : 2;
 
     if( !h->param.b_cqm_recenter || h->i_mpeg2_cqm_center_count < 2 )

@@ -174,6 +174,7 @@ struct x264_ratecontrol_t
     int bframes;                /* # consecutive B-frames before this P-frame */
     int bframe_bits;            /* total cost of those frames */
 
+    float f_qp_floor;           /* lowest frame qp; each MB still clips at i_qp_min */
 #if HAVE_MPEG2 && !HIGH_BIT_DEPTH
     float f_floor_lambda_state[3]; /* per slice type: the wanted-vs-floor qscale shortfall, integrated over ended frames */
     float f_floor_lambda_scale; /* this frame's lambda2 scale, used while qpm is at the floor */
@@ -235,9 +236,24 @@ static inline float qscale2qp( x264_t *h, float qscale )
 }
 
 #if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+/* Below code 1 continue the grid with the RC's own qscale model, so that ip/pb ratios and
+ * B-frame interpolation still hold for frames planned under the floor. */
+static inline float mpeg2_neg_grid_qscale( x264_t *h, float qp )
+{
+    if( qp >= 1.f )
+        return x264_mpeg2_grid_qscale( h, qp );
+    return x264_mpeg2_grid_qscale( h, 1.f ) * qp2qscale( h, qp ) / qp2qscale( h, 1.f );
+}
+static inline float mpeg2_neg_grid_code( x264_t *h, float qscale )
+{
+    float g1 = x264_mpeg2_grid_qscale( h, 1.f );
+    if( qscale >= g1 )
+        return x264_mpeg2_grid_code( h, qscale );
+    return qscale2qp( h, qp2qscale( h, 1.f ) * qscale / g1 );
+}
 static inline float mpeg2_qp_scaled( x264_t *h, float qp, float ratio )
 {
-    return x264_mpeg2_grid_code( h, x264_mpeg2_grid_qscale( h, qp ) * ratio );
+    return mpeg2_neg_grid_code( h, mpeg2_neg_grid_qscale( h, qp ) * ratio );
 }
 #endif
 
@@ -909,6 +925,15 @@ int x264_ratecontrol_new( x264_t *h )
     }
 #endif
     rc->lstep = pow( 2, h->param.rc.i_qp_step / stepsize );
+    rc->f_qp_floor = h->param.rc.i_qp_min;
+#if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+    /* MPEG-2's floor is coarse enough that a still or easy frame at code 1 still
+     * undershoots, and with maxrate == bitrate the VBV buffer then fills and the bits are
+     * lost. Planning such a frame up to an octave below the floor keeps the RC's model
+     * of it honest: the MBs clip to code 1 and floor-lambda lowers the RD lambda. */
+    if( MPEG2 && h->param.rc.i_rc_method == X264_RC_ABR && !h->param.rc.b_stat_write )
+        rc->f_qp_floor = qscale2qp( h, qp2qscale( h, h->param.rc.i_qp_min ) * 0.5f );
+#endif
     rc->last_qscale = qp2qscale( h, 26 + QP_BD_OFFSET );
     int num_preds = h->param.b_sliced_threads * h->param.i_threads + 1;
     CHECKED_MALLOC( rc->pred, 5 * sizeof(predictor_t) * num_preds );
@@ -917,7 +942,8 @@ int x264_ratecontrol_new( x264_t *h )
     for( int i = 0; i < 3; i++ )
     {
         rc->last_qscale_for[i] = qp2qscale( h, ABR_INIT_QP );
-        rc->lmin[i] = qp2qscale( h, h->param.rc.i_qp_min );
+        /* 2-pass keeps the real floor: clip_qscale's soft limit spans [lmin,lmax]. */
+        rc->lmin[i] = qp2qscale( h, h->param.rc.b_stat_read ? h->param.rc.i_qp_min : rc->f_qp_floor );
         rc->lmax[i] = qp2qscale( h, h->param.rc.i_qp_max );
         for( int j = 0; j < num_preds; j++ )
         {
@@ -1639,7 +1665,7 @@ void x264_ratecontrol_start( x264_t *h, int i_force_qp, int overhead )
     if( i_force_qp != X264_QP_AUTO )
         q = i_force_qp - 1;
 
-    q = x264_clip3f( q, h->param.rc.i_qp_min, h->param.rc.i_qp_max );
+    q = x264_clip3f( q, rc->f_qp_floor, h->param.rc.i_qp_max );
 
     rc->qpa_rc = rc->qpa_rc_prev =
     rc->qpa_aq = rc->qpa_aq_prev = 0;
@@ -2708,7 +2734,7 @@ static double vbv_pass1( x264_t *h, int pict_type, double q )
      * normal lambda, which is what the second pass codes. */
     if( MPEG2 && !h->param.rc.b_stat_write )
     {
-        float r = q / rcc->lmin[pict_type];
+        float r = q / qp2qscale( h, h->param.rc.i_qp_min );
         if( pict_type != SLICE_TYPE_B )
             rcc->f_floor_lambda_next = x264_clip3f( rcc->f_floor_lambda_state[pict_type] * r * r, 1.f/64, 1.f );
     }
@@ -2780,8 +2806,8 @@ static float rate_estimate_qscale( x264_t *h )
         {
 #if HAVE_MPEG2 && !HIGH_BIT_DEPTH
             if( MPEG2 )
-                q = x264_mpeg2_grid_code( h, sqrtf( x264_mpeg2_grid_qscale( h, q0 )
-                                                  * x264_mpeg2_grid_qscale( h, q1 ) )
+                q = mpeg2_neg_grid_code( h, sqrtf( mpeg2_neg_grid_qscale( h, q0 )
+                                                  * mpeg2_neg_grid_qscale( h, q1 ) )
                                              * h->param.rc.f_ip_factor );
             else
 #endif
@@ -2795,9 +2821,9 @@ static float rate_estimate_qscale( x264_t *h )
 #if HAVE_MPEG2 && !HIGH_BIT_DEPTH
         if( MPEG2 )
         {
-            float g0 = x264_mpeg2_grid_qscale( h, q0 );
-            float g1 = x264_mpeg2_grid_qscale( h, q1 );
-            q = x264_mpeg2_grid_code( h, expf( ( dt1 * logf( g0 ) + dt0 * logf( g1 ) )
+            float g0 = mpeg2_neg_grid_qscale( h, q0 );
+            float g1 = mpeg2_neg_grid_qscale( h, q1 );
+            q = mpeg2_neg_grid_code( h, expf( ( dt1 * logf( g0 ) + dt0 * logf( g1 ) )
                                                / ( dt0 + dt1 ) ) );
         }
         else
@@ -2925,11 +2951,11 @@ static float rate_estimate_qscale( x264_t *h )
 #if HAVE_MPEG2 && !HIGH_BIT_DEPTH
             if( MPEG2 && !h->param.rc.b_stat_write )
             {
-                float r = q / lmin;
+                float r = q / qp2qscale( h, h->param.rc.i_qp_min );
                 rcc->f_floor_lambda_next = x264_clip3f( rcc->f_floor_lambda_state[pict_type] * r * r, 1.f/64, 1.f );
             }
 #endif
-            q = x264_clip3f( q, lmin, lmax );
+            q = x264_clip3f( q, X264_MIN( lmin, qp2qscale( h, rcc->f_qp_floor ) ), lmax );
         }
         else /* 1pass ABR */
         {
