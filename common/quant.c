@@ -167,16 +167,17 @@ static void dequant_4x4_dc( dctcoef dct[16], int dequant_mf[6][16], int i_qp )
 #if HAVE_MPEG2 && !HIGH_BIT_DEPTH
 static void dequant_mpeg2_inter( dctcoef dct[64], int dequant_mf[64] )
 {
-    int sign, sum = 0;
+    int16_t sum = 0;
+    VECTORIZE_LOOP
     for( int i = 0; i < 64; i++ )
     {
-        if( dct[i] )
-        {
-            sign = dct[i] >> 15;
-            dct[i] = (( dct[i] * 2 + (sign|1) ) * dequant_mf[i] + (sign & 63)) >> 6;
-            dct[i] = x264_clip3( dct[i], -2048, 2047 );
-            sum ^= dct[i];
-        }
+        int coef = dct[i];
+        int sign = coef >> 31;
+        int16_t v = (( coef * 2 + (sign|1) ) * dequant_mf[i] + (sign & 63)) >> 6;
+        v = x264_clip3( v, -2048, 2047 );
+        v = coef ? v : 0;
+        dct[i] = v;
+        sum ^= v;
     }
     /* mismatch control */
     dct[63] ^= 1&~sum;
@@ -184,6 +185,7 @@ static void dequant_mpeg2_inter( dctcoef dct[64], int dequant_mf[64] )
 
 static void coeff_clip_mpeg2( dctcoef dct[64] )
 {
+    VECTORIZE_LOOP
     for( int i = 0; i < 64; i++ )
         dct[i] = x264_clip3( dct[i], -2047, 2047 );
 }
@@ -192,22 +194,28 @@ static void dequant_mpeg2_intra( dctcoef dct[64], int dequant_mf[64], int precis
 
 static int trellis_finish_mpeg2( dctcoef dct[64], dctcoef flat[64], const x264_trellis_fctx_t *f )
 {
+    static const uint16_t bit[8] = { 1, 2, 4, 8, 16, 32, 64, 128 };
     int nz = 0;
-    for( int i = 0; i < 64; i++ )
+    for( int j = 0; j < 64; j += 8 )
     {
-        int v = 0;
-        if( f->kept >> i & 1 )
+        uint16_t kept = f->kept >> j & 255, nm1 = f->nm1 >> j & 255;
+        uint16_t is_dc = f->intra && !j;
+        int16_t dc = f->dc;
+        const uint16_t *n = f->n + j;
+        int16_t row[8], any = 0;
+        VECTORIZE_LOOP
+        for( int i = 0; i < 8; i++ )
         {
-            v = f->n[i] - (int)(f->nm1 >> i & 1);
-            v = x264_clip3( dct[i] < 0 ? -v : v, -2047, 2047 );
+            int v = n[i] - !!(nm1 & bit[i]);
+            v = X264_MIN( v, 2047 );
+            v = dct[j+i] < 0 ? -v : v;
+            v = kept & bit[i] ? v : 0;
+            v = is_dc & bit[i] ? dc : v;
+            row[i] = v;
+            any |= v;
         }
-        flat[i] = v;
-        nz |= v;
-    }
-    if( f->intra )
-    {
-        flat[0] = f->dc;
-        nz |= f->dc;
+        memcpy( flat+j, row, sizeof(row) );
+        nz |= any;
     }
     if( !nz )
     {
@@ -224,15 +232,18 @@ static int trellis_finish_mpeg2( dctcoef dct[64], dctcoef flat[64], const x264_t
 
 static void dequant_mpeg2_intra( dctcoef dct[64], int dequant_mf[64], int precision )
 {
-    int sign = 0;
-    /* DC dequant. Not UB since dct[0] cannot be negative. */
-    int sum = dct[0] = dct[0] << ( 3 - precision );
-    for( int i = 1; i < 64; i++ )
+    /* Not UB since dct[0] cannot be negative. */
+    int16_t dc = dct[0] << ( 3 - precision );
+    int16_t sum = 0;
+    VECTORIZE_LOOP
+    for( int i = 0; i < 64; i++ )
     {
-        sign = dct[i] >> 15;
-        dct[i] = (dct[i] * dequant_mf[i] + (sign & 31)) >> 5;
-        dct[i] = x264_clip3( dct[i], -2048, 2047 );
-        sum ^= dct[i];
+        int coef = dct[i];
+        int16_t v = (coef * dequant_mf[i] + ((coef >> 31) & 31)) >> 5;
+        v = x264_clip3( v, -2048, 2047 );
+        v = i ? v : dc;
+        dct[i] = v;
+        sum ^= v;
     }
     /* mismatch control */
     dct[63] ^= 1&~sum;
@@ -289,30 +300,30 @@ static int trellis_setup_mpeg2( uint16_t *n, int32_t *gain, const dctcoef *dct,
                                 const udctcoef *quant_mf, const udctcoef *quant_bias0,
                                 const int *dequant_mf, int intra )
 {
-    int any = 0;
+    uint16_t any = 0;
+    VECTORIZE_LOOP
     for( int f = 0; f < 64; f++ )
     {
-        int abs_c = abs( dct[f] );
-        int q = ( quant_bias0[f] + (uint32_t)abs_c ) * quant_mf[f] >> 16;
+        uint32_t abs_c = abs( dct[f] );
+        uint16_t q = ( quant_bias0[f] + abs_c ) * quant_mf[f] >> 16;
         n[f] = q;
         any |= intra && !f ? 0 : q;
     }
     if( !any )
         return 0;
+    /* (2q+1)*dq >> 6 for inter, q*dq >> 5 for intra */
+    int inter = !intra;
+    VECTORIZE_LOOP
     for( int f = 0; f < 64; f++ )
     {
-        int abs_c = abs( dct[f] );
+        int abs_c2 = 2*abs( dct[f] );
         int q = n[f];
         int dq = dequant_mf[f];
-        int rn = q ? x264_clip3( intra ? (q*dq) >> 5 : ((2*q+1)*dq) >> 6, -2048, 2047 ) << 3 : 0;
-        gain[f] = rn * (rn - 2*abs_c);
-        if( q >= 2 )
-        {
-            int rm = x264_clip3( intra ? ((q-1)*dq) >> 5 : ((2*(q-1)+1)*dq) >> 6, -2048, 2047 ) << 3;
-            gain[64+f] = rm * (rm - 2*abs_c);
-        }
-        else
-            gain[64+f] = 0;
+        int prod = 2*q*dq + (inter ? dq : 0);
+        int rn = X264_MIN( prod >> 6, 2047 ) * 8;
+        int rm = X264_MIN( (prod - 2*dq) >> 6, 2047 ) * 8;
+        gain[f]    = q >= 1 ? rn * (rn - abs_c2) : 0;
+        gain[64+f] = q >= 2 ? rm * (rm - abs_c2) : 0;
     }
     return 1;
 }

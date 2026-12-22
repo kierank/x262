@@ -603,6 +603,7 @@ static void hpel_filter_mpeg2( pixel *dsth, pixel *dstv, pixel *dstc, pixel *src
 {
     for( int y = 0; y < height; y++ )
     {
+        VECTORIZE_LOOP
         for( int x = 0; x < width; x++ )
         {
             dsth[x] = ( src[x] + src[x+1] + 1 ) >> 1;
@@ -616,6 +617,14 @@ static void hpel_filter_mpeg2( pixel *dsth, pixel *dstv, pixel *dstc, pixel *src
     }
 }
 
+static ALWAYS_INLINE void mc_chroma_store_mpeg2( pixel *dst, const pixel *src, int width )
+{
+    if( width == 8 )
+        CP64( dst, src );
+    else
+        CP32( dst, src );
+}
+
 static void mc_chroma_mpeg2( pixel *dstu, pixel *dstv, intptr_t i_dst_stride,
                              pixel *src, intptr_t i_src_stride,
                              int mvx, int mvy,
@@ -625,16 +634,21 @@ static void mc_chroma_mpeg2( pixel *dstu, pixel *dstv, intptr_t i_dst_stride,
     mvy /= 4;
     src += (mvy >> 1) * i_src_stride + (mvx >> 1)*2;
     pixel *srcp = &src[i_src_stride];
+    ALIGNED_ARRAY_16( pixel, u,[8] ); // i_width is 4 or 8
+    ALIGNED_ARRAY_16( pixel, v,[8] );
 
     if( !((mvx|mvy)&1) ) //fullpell
     {
         for( int y = 0; y < i_height; y++ )
         {
-            for( int x = 0; x < i_width; x++ )
+            VECTORIZE_LOOP
+            for( int x = 0; x < 8; x++ )
             {
-                dstu[x] = src[2*x];
-                dstv[x] = src[2*x+1];
+                u[x] = src[2*x];
+                v[x] = src[2*x+1];
             }
+            mc_chroma_store_mpeg2( dstu, u, i_width );
+            mc_chroma_store_mpeg2( dstv, v, i_width );
             dstu += i_dst_stride;
             dstv += i_dst_stride;
             src += i_src_stride;
@@ -644,11 +658,14 @@ static void mc_chroma_mpeg2( pixel *dstu, pixel *dstv, intptr_t i_dst_stride,
     {
         for( int y = 0; y < i_height; y++ )
         {
-            for( int x = 0; x < i_width; x++ )
+            VECTORIZE_LOOP
+            for( int x = 0; x < 8; x++ )
             {
-                dstu[x] = ( src[2*x] + src[2*x+2] + srcp[2*x] + srcp[2*x+2] + 2 ) >> 2;
-                dstv[x] = ( src[2*x+1] + src[2*x+3] + srcp[2*x+1] + srcp[2*x+3] + 2 ) >> 2;
+                u[x] = ( src[2*x] + src[2*x+2] + srcp[2*x] + srcp[2*x+2] + 2 ) >> 2;
+                v[x] = ( src[2*x+1] + src[2*x+3] + srcp[2*x+1] + srcp[2*x+3] + 2 ) >> 2;
             }
+            mc_chroma_store_mpeg2( dstu, u, i_width );
+            mc_chroma_store_mpeg2( dstv, v, i_width );
             dstu += i_dst_stride;
             dstv += i_dst_stride;
             src   = srcp;
@@ -659,11 +676,14 @@ static void mc_chroma_mpeg2( pixel *dstu, pixel *dstv, intptr_t i_dst_stride,
     {
         for( int y = 0; y < i_height; y++ )
         {
-            for( int x = 0; x < i_width; x++ )
+            VECTORIZE_LOOP
+            for( int x = 0; x < 8; x++ )
             {
-                dstu[x] = ( src[2*x] + src[2*x+2] + 1 ) >> 1;
-                dstv[x] = ( src[2*x+1] + src[2*x+3] + 1 ) >> 1;
+                u[x] = ( src[2*x] + src[2*x+2] + 1 ) >> 1;
+                v[x] = ( src[2*x+1] + src[2*x+3] + 1 ) >> 1;
             }
+            mc_chroma_store_mpeg2( dstu, u, i_width );
+            mc_chroma_store_mpeg2( dstv, v, i_width );
             dstu += i_dst_stride;
             dstv += i_dst_stride;
             src  += i_src_stride;
@@ -673,11 +693,14 @@ static void mc_chroma_mpeg2( pixel *dstu, pixel *dstv, intptr_t i_dst_stride,
     {
         for( int y = 0; y < i_height; y++ )
         {
-            for( int x = 0; x < i_width; x++ )
+            VECTORIZE_LOOP
+            for( int x = 0; x < 8; x++ )
             {
-                dstu[x] = ( src[2*x] + srcp[2*x] + 1 ) >> 1;
-                dstv[x] = ( src[2*x+1] + srcp[2*x+1] + 1 ) >> 1;
+                u[x] = ( src[2*x] + srcp[2*x] + 1 ) >> 1;
+                v[x] = ( src[2*x+1] + srcp[2*x+1] + 1 ) >> 1;
             }
+            mc_chroma_store_mpeg2( dstu, u, i_width );
+            mc_chroma_store_mpeg2( dstv, v, i_width );
             dstu += i_dst_stride;
             dstv += i_dst_stride;
             src = srcp;
@@ -694,6 +717,7 @@ static void frame_init_lowres_core_mpeg2( pixel *src0, pixel *dst0, pixel *dsth,
     for( int y = 0; y < height; y++ )
     {
         pixel *src1 = src0+src_stride;
+        VECTORIZE_LOOP
         for( int x = 0; x<width; x++ )
         {
             // slower than naive bilinear, but matches asm
@@ -716,6 +740,7 @@ static void frame_init_lowres_core_mpeg2( pixel *src0, pixel *dst0, pixel *dsth,
     for( int y = 0; y < height; y++ )
     {
         pixel *dst0_next = dst0 + dst_stride;
+        VECTORIZE_LOOP
         for( int x = 0; x < width; x++ )
         {
             dsth[x] = ( dst0[x] + dst0[x+1] + 1 ) >> 1;
