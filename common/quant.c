@@ -1312,6 +1312,9 @@ void x264_quant_init( x264_t *h, uint32_t cpu, x264_quant_function_t *pf )
         pf->dequant_mpeg2_inter = x264_dequant_mpeg2_inter_neon;
         pf->dequant_mpeg2_intra = x264_dequant_mpeg2_intra_neon;
 #endif
+#if HAVE_MPEG2 && HAVE_AARCH64
+        pf->trellis_dp_small_mpeg2 = trellis_dp_list_mpeg2;
+#endif
     }
 #endif
 #if HAVE_AARCH64
