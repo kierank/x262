@@ -362,6 +362,14 @@ static inline int x264_is_regular_file( FILE *filehandle )
 #define x264_nonconstant_p(x) 0
 #endif
 
+/* Vectorize a loop despite -fno-tree-vectorize, which clang can override per loop.
+ * Without unroll(disable), short loops are unrolled to scalar code first. */
+#ifdef __clang__
+#define VECTORIZE_LOOP _Pragma( "clang loop vectorize(enable) unroll(disable)" )
+#else
+#define VECTORIZE_LOOP
+#endif
+
 /* threads */
 #if HAVE_BEOSTHREAD
 #include <kernel/OS.h>

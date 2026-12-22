@@ -472,127 +472,114 @@ static void add16x16_idct_dc( pixel *p_dst, dctcoef dct[16] )
 
 
 #if HAVE_MPEG2 && !HIGH_BIT_DEPTH
+/* Interleaving the two halves three times transposes an 8x8 block. */
+static ALWAYS_INLINE void interleave_mpeg2( dctcoef *dst, const dctcoef *src )
+{
+    VECTORIZE_LOOP
+    for( int i = 0; i < 32; i++ )
+    {
+        dst[2*i+0] = src[i];
+        dst[2*i+1] = src[i+32];
+    }
+}
+
+static ALWAYS_INLINE void transpose8x8_mpeg2( dctcoef *dst, const dctcoef *src )
+{
+    dctcoef tmp0[64], tmp1[64];
+    interleave_mpeg2( tmp0, src );
+    interleave_mpeg2( tmp1, tmp0 );
+    interleave_mpeg2( dst, tmp1 );
+}
+
 /****************************************************************************
- * 8x8 forward DCT (for MPEG-2): AP-922 SSE2 algorithm written in C.
- * This is a scalar model of ffmpeg's SSE2 forward DCT. It reproduces its
- * 16-bit fixed-point arithmetic bit-for-bit so the C reference matches
- * x264_sub8x8_dct8_mpeg2_sse2.
+ * 8x8 forward DCT (for MPEG-2): the AP-922 algorithm, bit-exact with ffmpeg's
+ * SSE2 version. The asm saturates its 16-bit additions; residuals within +-255
+ * never reach saturation, so the C does not.
  ****************************************************************************/
 
-#define FDCT_SHIFT_COL 3
-#define FDCT_SHIFT_ROW (3 + 17 - 3)         /* 17 */
-#define FDCT_RND_ROW   (1 << (FDCT_SHIFT_ROW - 1))
+#define MULHI( a, b ) ((int16_t)(((a) * (b)) >> 16))
+#define TAN1 13036           /* tan(1*M_PI/16)*(1<<16) + 0.5 */
+#define TAN2 27146           /* tan(2*M_PI/16)*(1<<16) + 0.5 */
+#define TAN3 (43790-(1<<16)) /* tan(3*M_PI/16)*(1<<16) + 0.5, less 1.0 to fit int16_t */
+#define COS4 23170           /* cos(4*M_PI/16)*(1<<15) */
 
-/* SSE2 packed-int16 semantics */
-static ALWAYS_INLINE int16_t fdct_ssat( int x )
+/* Entry [n-1][i] is cos(n*M_PI/16)*sqrt(2)*(1<<14), scaled for row i by the
+ * inverse of the gain the column pass leaves in that row. */
+static const int16_t fdct_tab_mpeg2[7][8] =
 {
-    return x > 32767 ? 32767 : (x < -32768 ? -32768 : x);
-}
-static ALWAYS_INLINE int16_t fdct_paddsw( int16_t a, int16_t b ) { return fdct_ssat( (int)a + b ); }
-static ALWAYS_INLINE int16_t fdct_psubsw( int16_t a, int16_t b ) { return fdct_ssat( (int)a - b ); }
-static ALWAYS_INLINE int16_t fdct_psllw ( int16_t a, int n )     { return (int16_t)((uint16_t)a << n); }
-static ALWAYS_INLINE int16_t fdct_pmulhw( int16_t a, int16_t b ) { return (int16_t)(((int32_t)a * b) >> 16); }
-
-#define FT1 ((int16_t) 13036)  /* tg(pi/16)  * (2<<16) + 0.5 */
-#define FT2 ((int16_t) 27146)  /* tg(2pi/16) * (2<<16) + 0.5 */
-#define FT3 ((int16_t)-21746)  /* tg(3pi/16) * (2<<16) + 0.5 (with -1 bias) */
-#define FOC ((int16_t) 23170)  /* cos(4pi/16) * (2<<15) + 0.5 */
-#define FONE ((int16_t) 1)
-
-/* Column pass: the SSE2 version processes all 8 columns in one xmm; modelled
- * here as the identical op sequence over each of the 8 lanes. */
-static void fdct_col_mpeg2( const dctcoef *in, dctcoef *out )
-{
-    for( int c = 0; c < 8; c++ )
-    {
-        int16_t m0, m1, m2, m3, m4, m5, m6, m7;
-#define I(r) in[(r)*8 + c]
-#define O(r) out[(r)*8 + c]
-        m0 = I(1); m1 = I(6); m2 = m0; m3 = I(2);
-        m0 = fdct_paddsw( m0, m1 ); m4 = I(5);
-        m0 = fdct_psllw( m0, FDCT_SHIFT_COL ); m5 = I(0);
-        m4 = fdct_paddsw( m4, m3 ); m5 = fdct_paddsw( m5, I(7) );
-        m4 = fdct_psllw( m4, FDCT_SHIFT_COL ); m6 = m0;
-        m2 = fdct_psubsw( m2, m1 ); m1 = FT2;
-        m0 = fdct_psubsw( m0, m4 ); m7 = I(3);
-        m1 = fdct_pmulhw( m1, m0 ); m7 = fdct_paddsw( m7, I(4) );
-        m5 = fdct_psllw( m5, FDCT_SHIFT_COL ); m6 = fdct_paddsw( m6, m4 );
-        m7 = fdct_psllw( m7, FDCT_SHIFT_COL ); m4 = m5;
-        m5 = fdct_psubsw( m5, m7 ); m1 = fdct_paddsw( m1, m5 ); m4 = fdct_paddsw( m4, m7 );
-        m1 = (int16_t)(m1 | FONE); m2 = fdct_psllw( m2, FDCT_SHIFT_COL + 1 );
-        m5 = fdct_pmulhw( m5, FT2 ); m7 = m4;
-        m3 = fdct_psubsw( m3, I(5) ); m4 = fdct_psubsw( m4, m6 ); O(2) = m1;
-        m7 = fdct_paddsw( m7, m6 ); m1 = I(3);
-        m3 = fdct_psllw( m3, FDCT_SHIFT_COL + 1 ); m1 = fdct_psubsw( m1, I(4) ); m6 = m2;
-        O(4) = m4; m2 = fdct_paddsw( m2, m3 ); m2 = fdct_pmulhw( m2, FOC );
-        m6 = fdct_psubsw( m6, m3 ); m6 = fdct_pmulhw( m6, FOC );
-        m5 = fdct_psubsw( m5, m0 ); m5 = (int16_t)(m5 | FONE);
-        m1 = fdct_psllw( m1, FDCT_SHIFT_COL ); m2 = (int16_t)(m2 | FONE);
-        m4 = m1; m3 = I(0); m1 = fdct_paddsw( m1, m6 ); m3 = fdct_psubsw( m3, I(7) ); m4 = fdct_psubsw( m4, m6 );
-        m0 = FT1; m3 = fdct_psllw( m3, FDCT_SHIFT_COL ); m6 = FT3;
-        m0 = fdct_pmulhw( m0, m1 ); O(0) = m7; m6 = fdct_pmulhw( m6, m4 ); O(6) = m5; m7 = m3; m5 = FT3;
-        m7 = fdct_psubsw( m7, m2 ); m3 = fdct_paddsw( m3, m2 ); m5 = fdct_pmulhw( m5, m7 );
-        m0 = fdct_paddsw( m0, m3 ); m6 = fdct_paddsw( m6, m4 ); m3 = fdct_pmulhw( m3, FT1 );
-        m0 = (int16_t)(m0 | FONE); m5 = fdct_paddsw( m5, m7 ); m7 = fdct_psubsw( m7, m6 );
-        O(1) = m0; m5 = fdct_paddsw( m5, m4 ); O(3) = m7; m3 = fdct_psubsw( m3, m1 ); O(5) = m5; O(7) = m3;
-#undef I
-#undef O
-    }
-}
-
-/* Row coefficient table, identical to the SSE2 tab_frw_01234567 (8 rows x 32). */
-static const int16_t fdct_tab_mpeg2[8][32] = {
-#define FDCT_ROW_C(c1,c2,c3,c4,c5,c6,c7) { \
-    c4, c4, c1, c3, -c6, -c2, -c1, -c5,  c4, c4, c5, c7, c2, c6, c3, -c7, \
-   -c4, c4, c7, c3,  c6, -c2,  c7, -c5,  c4,-c4, c5,-c1, c2,-c6, c3, -c1 }
-    FDCT_ROW_C( 22725, 21407, 19266, 16384, 12873,  8867,  4520 ),
-    FDCT_ROW_C( 31521, 29692, 26722, 22725, 17855, 12299,  6270 ),
-    FDCT_ROW_C( 29692, 27969, 25172, 21407, 16819, 11585,  5906 ),
-    FDCT_ROW_C( 26722, 25172, 22654, 19266, 15137, 10426,  5315 ),
-    FDCT_ROW_C( 22725, 21407, 19266, 16384, 12873,  8867,  4520 ),
-    FDCT_ROW_C( 26722, 25172, 22654, 19266, 15137, 10426,  5315 ),
-    FDCT_ROW_C( 29692, 27969, 25172, 21407, 16819, 11585,  5906 ),
-    FDCT_ROW_C( 31521, 29692, 26722, 22725, 17855, 12299,  6270 ),
-#undef FDCT_ROW_C
+    { 22725, 31521, 29692, 26722, 22725, 26722, 29692, 31521 },
+    { 21407, 29692, 27969, 25172, 21407, 25172, 27969, 29692 },
+    { 19266, 26722, 25172, 22654, 19266, 22654, 25172, 26722 },
+    { 16384, 22725, 21407, 19266, 16384, 19266, 21407, 22725 },
+    { 12873, 17855, 16819, 15137, 12873, 15137, 16819, 17855 },
+    {  8867, 12299, 11585, 10426,  8867, 10426, 11585, 12299 },
+    {  4520,  6270,  5906,  5315,  4520,  5315,  5906,  6270 },
 };
 
-/* Row pass for one 8-coefficient row, modelling the SSE2 shuffle+pmaddwd path. */
-static void fdct_row_mpeg2( const dctcoef *in, dctcoef *out, const int16_t *t )
+static void fdct_mpeg2( dctcoef dct[64], const dctcoef *data )
 {
-    int16_t m2[4] = { in[0], in[1], in[2], in[3] };
-    int16_t m0[4] = { in[7], in[6], in[5], in[4] };   /* pshuflw $27 */
-    int16_t s[4], d[4];
-    for( int k = 0; k < 4; k++ ) { s[k] = fdct_paddsw( m2[k], m0[k] ); d[k] = fdct_psubsw( m2[k], m0[k] ); }
-    /* punpckldq of {s} and {d}: [s0,s1,d0,d1,s2,s3,d2,d3]; pshufd $78 swaps halves */
-    int16_t u[8] = { s[0], s[1], d[0], d[1], s[2], s[3], d[2], d[3] };
-    int16_t v[8] = { u[4], u[5], u[6], u[7], u[0], u[1], u[2], u[3] };
-    int32_t a[4], b[4];
-    for( int q = 0; q < 4; q++ )
-    {
-        /* pmaddwd against table quads: lo = v*t[+16], hi = u*t[+24], etc. (i16 idx) */
-        int32_t r3 = (int32_t)v[2*q] * t[16 + 2*q] + (int32_t)v[2*q+1] * t[16 + 2*q+1];
-        int32_t r7 = (int32_t)u[2*q] * t[24 + 2*q] + (int32_t)u[2*q+1] * t[24 + 2*q+1];
-        int32_t r2 = (int32_t)v[2*q] * t[ 8 + 2*q] + (int32_t)v[2*q+1] * t[ 8 + 2*q+1];
-        int32_t r1 = (int32_t)u[2*q] * t[ 0 + 2*q] + (int32_t)u[2*q+1] * t[ 0 + 2*q+1];
-        a[q] = ((r3 + r7) + FDCT_RND_ROW) >> FDCT_SHIFT_ROW;
-        b[q] = ((r1 + r2) + FDCT_RND_ROW) >> FDCT_SHIFT_ROW;
-    }
-    for( int q = 0; q < 4; q++ ) { out[q] = fdct_ssat( b[q] ); out[4+q] = fdct_ssat( a[q] ); }
-}
-
-static void fdct_mpeg2( dctcoef *data )
-{
-    dctcoef col[64], row[64];
-    fdct_col_mpeg2( data, col );
-    /* row order / table offsets match the SSE2 version (byte offsets /2 for i16) */
-    static const int ro[8] = { 0, 32, 8, 56, 16, 48, 24, 40 };
-    static const int to[8] = { 0, 0, 1, 1, 2, 2, 3, 3 };
-    for( int k = 0; k < 8; k++ )
-        fdct_row_mpeg2( col + ro[k], row + ro[k], fdct_tab_mpeg2[to[k]] );
-    /* transpose to match zigzag and cqm */
+    dctcoef col[64], tmp[64];
+    VECTORIZE_LOOP
     for( int i = 0; i < 8; i++ )
-        for( int j = 0; j < 8; j++ )
-            data[i*8 + j] = row[j*8 + i];
+    {
+        int16_t s07 = (data[0*8+i] + data[7*8+i]) * 8;
+        int16_t s16 = (data[1*8+i] + data[6*8+i]) * 8;
+        int16_t s25 = (data[2*8+i] + data[5*8+i]) * 8;
+        int16_t s34 = (data[3*8+i] + data[4*8+i]) * 8;
+        int16_t d07 = (data[0*8+i] - data[7*8+i]) * 8;
+        int16_t d16 = (data[1*8+i] - data[6*8+i]) * 16;
+        int16_t d25 = (data[2*8+i] - data[5*8+i]) * 16;
+        int16_t d34 = (data[3*8+i] - data[4*8+i]) * 8;
+
+        int16_t a0 = s07 + s34;
+        int16_t a1 = s16 + s25;
+        int16_t a2 = s07 - s34;
+        int16_t a3 = s16 - s25;
+        col[0*8+i] = a0 + a1;
+        col[4*8+i] = a0 - a1;
+        col[2*8+i] = (a2 + MULHI( a3, TAN2 )) | 1;
+        col[6*8+i] = (MULHI( a2, TAN2 ) - a3) | 1;
+
+        int16_t e0 = d16 + d25;
+        int16_t e1 = d16 - d25;
+        e0 = MULHI( e0, COS4 ) | 1;
+        e1 = MULHI( e1, COS4 );
+        int16_t b0 = d07 + e0;
+        int16_t b1 = d07 - e0;
+        int16_t b2 = d34 + e1;
+        int16_t b3 = d34 - e1;
+        col[1*8+i] = (b0 + MULHI( b2, TAN1 )) | 1;
+        col[7*8+i] = MULHI( b0, TAN1 ) - b2;
+        col[3*8+i] = b1 - (MULHI( b3, TAN3 ) + b3);
+        col[5*8+i] = MULHI( b1, TAN3 ) + b1 + b3;
+    }
+
+    transpose8x8_mpeg2( tmp, col );
+
+#define C(n) fdct_tab_mpeg2[n-1][i]
+#define ROUND(x) (((x) + (1 << 16)) >> 17)
+    VECTORIZE_LOOP
+    for( int i = 0; i < 8; i++ )
+    {
+        int16_t s0 = tmp[0*8+i] + tmp[7*8+i];
+        int16_t s1 = tmp[1*8+i] + tmp[6*8+i];
+        int16_t s2 = tmp[2*8+i] + tmp[5*8+i];
+        int16_t s3 = tmp[3*8+i] + tmp[4*8+i];
+        int16_t d0 = tmp[0*8+i] - tmp[7*8+i];
+        int16_t d1 = tmp[1*8+i] - tmp[6*8+i];
+        int16_t d2 = tmp[2*8+i] - tmp[5*8+i];
+        int16_t d3 = tmp[3*8+i] - tmp[4*8+i];
+        dct[0*8+i] = ROUND( C(4)*s0 + C(4)*s1 + C(4)*s2 + C(4)*s3 );
+        dct[4*8+i] = ROUND( C(4)*s0 - C(4)*s1 - C(4)*s2 + C(4)*s3 );
+        dct[2*8+i] = ROUND( C(2)*s0 + C(6)*s1 - C(6)*s2 - C(2)*s3 );
+        dct[6*8+i] = ROUND( C(6)*s0 - C(2)*s1 + C(2)*s2 - C(6)*s3 );
+        dct[1*8+i] = ROUND( C(1)*d0 + C(3)*d1 + C(5)*d2 + C(7)*d3 );
+        dct[3*8+i] = ROUND( C(3)*d0 - C(7)*d1 - C(1)*d2 - C(5)*d3 );
+        dct[5*8+i] = ROUND( C(5)*d0 - C(1)*d1 + C(7)*d2 + C(3)*d3 );
+        dct[7*8+i] = ROUND( C(7)*d0 - C(5)*d1 + C(3)*d2 - C(1)*d3 );
+    }
+#undef C
+#undef ROUND
 }
 
 /****************************************************************************
@@ -612,157 +599,71 @@ static void fdct_mpeg2( dctcoef *data )
 #define W7 4520  /* cos(i*M_PI/16)*sqrt(2)*(1<<14) + 0.5 */
 #define ROW_SHIFT 11
 #define COL_SHIFT 20
-#define DC_SHIFT 3
-#define MUL( a, b )    ((int)((uint32_t)(a) * (b)))
-#define MAC( a, b, c ) ((a) += (uint32_t)(b) * (c))
 
-static void idctrow( dctcoef *row )
-{
-    uint32_t a0, a1, a2, a3, b0, b1, b2, b3;
-
-    if( !( *(uint32_t*)(row+2) | *(uint32_t*)(row+4) | *(uint32_t*)(row+6) | row[1] ) )
-    {
-        dctcoef dc = (dctcoef)((uint32_t)(row[0] << DC_SHIFT) & 0xffff);
-        row[0] = row[1] = row[2] = row[3] = row[4] = row[5] = row[6] = row[7] = dc;
-        return;
-    }
-
-    a0 = ((uint32_t)W4 * row[0]) + (1 << (ROW_SHIFT - 1));
-    a1 = a0;
-    a2 = a0;
-    a3 = a0;
-
-    a0 += (uint32_t) W2 * row[2];
-    a1 += (uint32_t) W6 * row[2];
-    a2 -= (uint32_t) W6 * row[2];
-    a3 -= (uint32_t) W2 * row[2];
-
-    b0 = MUL( W1, row[1] );
-    MAC( b0,  W3, row[3] );
-    b1 = MUL( W3, row[1] );
-    MAC( b1, -W7, row[3] );
-    b2 = MUL( W5, row[1] );
-    MAC( b2, -W1, row[3] );
-    b3 = MUL( W7, row[1] );
-    MAC( b3, -W5, row[3] );
-
-    if( *(uint32_t*)(row+4) | *(uint32_t*)(row+6) )
-    {
-        a0 += (uint32_t)  W4 * row[4] + (uint32_t) W6 * row[6];
-        a1 += (uint32_t)- W4 * row[4] - (uint32_t) W2 * row[6];
-        a2 += (uint32_t)- W4 * row[4] + (uint32_t) W2 * row[6];
-        a3 += (uint32_t)  W4 * row[4] - (uint32_t) W6 * row[6];
-
-        MAC( b0,  W5, row[5] );
-        MAC( b0,  W7, row[7] );
-        MAC( b1, -W1, row[5] );
-        MAC( b1, -W5, row[7] );
-        MAC( b2,  W7, row[5] );
-        MAC( b2,  W3, row[7] );
-        MAC( b3,  W3, row[5] );
-        MAC( b3, -W1, row[7] );
-    }
-
-    row[0] = (int)(a0 + b0) >> ROW_SHIFT;
-    row[7] = (int)(a0 - b0) >> ROW_SHIFT;
-    row[1] = (int)(a1 + b1) >> ROW_SHIFT;
-    row[6] = (int)(a1 - b1) >> ROW_SHIFT;
-    row[2] = (int)(a2 + b2) >> ROW_SHIFT;
-    row[5] = (int)(a2 - b2) >> ROW_SHIFT;
-    row[3] = (int)(a3 + b3) >> ROW_SHIFT;
-    row[4] = (int)(a3 - b3) >> ROW_SHIFT;
-}
-
-static void idctcol( dctcoef *col )
-{
-    uint32_t a0, a1, a2, a3, b0, b1, b2, b3;
-
-    a0 = (uint32_t)W4 * (col[8*0] + ((1 << (COL_SHIFT - 1)) / W4));
-    a1 = a0;
-    a2 = a0;
-    a3 = a0;
-
-    a0 += (uint32_t) W2 * col[8*2];
-    a1 += (uint32_t) W6 * col[8*2];
-    a2 -= (uint32_t) W6 * col[8*2];
-    a3 -= (uint32_t) W2 * col[8*2];
-
-    b0 = MUL( W1, col[8*1] );
-    b1 = MUL( W3, col[8*1] );
-    b2 = MUL( W5, col[8*1] );
-    b3 = MUL( W7, col[8*1] );
-
-    MAC( b0,  W3, col[8*3] );
-    MAC( b1, -W7, col[8*3] );
-    MAC( b2, -W1, col[8*3] );
-    MAC( b3, -W5, col[8*3] );
-
-    if( col[8*4] )
-    {
-        a0 += (uint32_t) W4 * col[8*4];
-        a1 -= (uint32_t) W4 * col[8*4];
-        a2 -= (uint32_t) W4 * col[8*4];
-        a3 += (uint32_t) W4 * col[8*4];
-    }
-
-    if( col[8*5] )
-    {
-        MAC( b0,  W5, col[8*5] );
-        MAC( b1, -W1, col[8*5] );
-        MAC( b2,  W7, col[8*5] );
-        MAC( b3,  W3, col[8*5] );
-    }
-
-    if( col[8*6] )
-    {
-        a0 += (uint32_t) W6 * col[8*6];
-        a1 -= (uint32_t) W2 * col[8*6];
-        a2 += (uint32_t) W2 * col[8*6];
-        a3 -= (uint32_t) W6 * col[8*6];
-    }
-
-    if( col[8*7] )
-    {
-        MAC( b0,  W7, col[8*7] );
-        MAC( b1, -W5, col[8*7] );
-        MAC( b2,  W3, col[8*7] );
-        MAC( b3, -W1, col[8*7] );
-    }
-
-    col[8*0] = (int)(a0 + b0) >> COL_SHIFT;
-    col[8*1] = (int)(a1 + b1) >> COL_SHIFT;
-    col[8*2] = (int)(a2 + b2) >> COL_SHIFT;
-    col[8*3] = (int)(a3 + b3) >> COL_SHIFT;
-    col[8*4] = (int)(a3 - b3) >> COL_SHIFT;
-    col[8*5] = (int)(a2 - b2) >> COL_SHIFT;
-    col[8*6] = (int)(a1 - b1) >> COL_SHIFT;
-    col[8*7] = (int)(a0 - b0) >> COL_SHIFT;
-}
+#define MUL( w, x ) ((uint32_t)(w) * (x))
+#define IDCT_1D( src, bias, shift )\
+    int x0 = src[0*8+i], x1 = src[1*8+i], x2 = src[2*8+i], x3 = src[3*8+i];\
+    int x4 = src[4*8+i], x5 = src[5*8+i], x6 = src[6*8+i], x7 = src[7*8+i];\
+    uint32_t e0 = MUL( W4, x0 ) + MUL( W4, x4 ) + (bias);\
+    uint32_t e1 = MUL( W4, x0 ) - MUL( W4, x4 ) + (bias);\
+    uint32_t e2 = MUL( W2, x2 ) + MUL( W6, x6 );\
+    uint32_t e3 = MUL( W6, x2 ) - MUL( W2, x6 );\
+    uint32_t a0 = e0 + e2, a3 = e0 - e2;\
+    uint32_t a1 = e1 + e3, a2 = e1 - e3;\
+    uint32_t b0 = MUL( W1, x1 ) + MUL( W3, x3 ) + MUL( W5, x5 ) + MUL( W7, x7 );\
+    uint32_t b1 = MUL( W3, x1 ) - MUL( W7, x3 ) - MUL( W1, x5 ) - MUL( W5, x7 );\
+    uint32_t b2 = MUL( W5, x1 ) - MUL( W1, x3 ) + MUL( W7, x5 ) + MUL( W3, x7 );\
+    uint32_t b3 = MUL( W7, x1 ) - MUL( W5, x3 ) + MUL( W3, x5 ) - MUL( W1, x7 );\
+    int16_t y0 = (int)(a0 + b0) >> (shift), y7 = (int)(a0 - b0) >> (shift);\
+    int16_t y1 = (int)(a1 + b1) >> (shift), y6 = (int)(a1 - b1) >> (shift);\
+    int16_t y2 = (int)(a2 + b2) >> (shift), y5 = (int)(a2 - b2) >> (shift);\
+    int16_t y3 = (int)(a3 + b3) >> (shift), y4 = (int)(a3 - b3) >> (shift);
 
 static int add8x8_idct_stride_mpeg2( pixel *p_dst, dctcoef dct[64], int stride )
 {
-    dctcoef tmp[64];
-
-    /* transpose to match zigzag and cqm */
+    dctcoef row[64], tmp[64];
+    VECTORIZE_LOOP
     for( int i = 0; i < 8; i++ )
-        for( int j = 0; j < 8; j++ )
-            tmp[i * 8 + j] = dct[j * 8 + i];
+    {
+        IDCT_1D( dct, 1 << (ROW_SHIFT - 1), ROW_SHIFT )
+        /* A DC-only row is dc*8 exactly, which W4 = 16383 does not give for large dc. */
+        int16_t ac = x1 | x2 | x3 | x4 | x5 | x6 | x7;
+        int16_t dc = x0 * 8;
+        row[0*8+i] = ac ? y0 : dc;
+        row[1*8+i] = ac ? y1 : dc;
+        row[2*8+i] = ac ? y2 : dc;
+        row[3*8+i] = ac ? y3 : dc;
+        row[4*8+i] = ac ? y4 : dc;
+        row[5*8+i] = ac ? y5 : dc;
+        row[6*8+i] = ac ? y6 : dc;
+        row[7*8+i] = ac ? y7 : dc;
+    }
 
-    for( int i = 0; i < 8; i++ )
-        idctrow( tmp + i * 8 );
+    transpose8x8_mpeg2( tmp, row );
 
+    VECTORIZE_LOOP
     for( int i = 0; i < 8; i++ )
-        idctcol( tmp + i );
+    {
+        IDCT_1D( tmp, W4 * ((1 << (COL_SHIFT - 1)) / W4), COL_SHIFT )
+        row[0*8+i] = y0; row[1*8+i] = y1; row[2*8+i] = y2; row[3*8+i] = y3;
+        row[4*8+i] = y4; row[5*8+i] = y5; row[6*8+i] = y6; row[7*8+i] = y7;
+    }
 
     int changed = 0;
-    for( int i = 0; i < 8; i++ )
-        for( int j = 0; j < 8; j++ )
+    for( int y = 0; y < 8; y++, p_dst += stride )
+    {
+        pixel diff = 0;
+        VECTORIZE_LOOP
+        for( int x = 0; x < 8; x++ )
         {
-            pixel old = p_dst[i*stride + j];
-            p_dst[i*stride + j] = x264_clip_pixel( old + tmp[i*8 + j] );
-            changed |= p_dst[i*stride + j] != old;
+            pixel old = p_dst[x];
+            int16_t sum = old + row[y*8+x];
+            p_dst[x] = x264_clip_pixel( sum );
+            diff |= p_dst[x] ^ old;
         }
-    return changed;
+        changed |= diff;
+    }
+    return !!changed;
 }
 
 static void add8x8_idct_mpeg2( pixel *p_dst, dctcoef dct[64] )
@@ -848,14 +749,16 @@ static void add16x16_idct_mpeg2( pixel *p_dst, dctcoef dct[4][64] )
 
 static void sub8x8_dct_mpeg2( dctcoef dct[64], pixel *pix1, pixel *pix2 )
 {
-    pixel_sub_wxh( dct, 8, pix1, FENC_STRIDE, pix2, FDEC_STRIDE );
-    fdct_mpeg2( dct );
+    dctcoef diff[64];
+    pixel_sub_wxh( diff, 8, pix1, FENC_STRIDE, pix2, FDEC_STRIDE );
+    fdct_mpeg2( dct, diff );
 }
 
 static void sub8x8_dct_field_mpeg2( dctcoef dct[64], pixel *pix1, pixel *pix2 )
 {
-    pixel_sub_wxh( dct, 8, pix1, FENC_STRIDE<<1, pix2, FDEC_STRIDE<<1 );
-    fdct_mpeg2( dct );
+    dctcoef diff[64];
+    pixel_sub_wxh( diff, 8, pix1, FENC_STRIDE<<1, pix2, FDEC_STRIDE<<1 );
+    fdct_mpeg2( dct, diff );
 }
 
 static void sub16x16_dct_mpeg2( dctcoef dct[4][64], pixel *pix1, pixel *pix2 )
